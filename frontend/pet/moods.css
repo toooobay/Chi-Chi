@@ -1,0 +1,50 @@
+/* One animation per mood. The pet is an SVG drawn by pet.js. */
+.pet svg { width: 100%; height: 100%; overflow: visible; }
+.pet .body { stroke: #2b2d42; stroke-width: 2.2; transition: fill .6s ease; }
+.pet .foot { stroke: #2b2d42; stroke-width: 2; }
+.pet .antenna { fill: none; stroke: #2b2d42; stroke-width: 2.2; stroke-linecap: round; }
+.pet .antenna-tip { stroke: #2b2d42; stroke-width: 2; }
+.pet .shine { fill: #fff; opacity: .45; }
+.pet .cheek { fill: #ff8fa3; opacity: .45; }
+.pet .pupil { fill: #2b2d42; }
+.pet .eye-white { fill: #fff; stroke: #2b2d42; stroke-width: 1.6; }
+.pet .stroke, .pet .mouth { fill: none; stroke: #2b2d42; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.pet .mouth.filled { fill: #7a2e3a; }
+.pet .shadow { fill: #000; opacity: .12; }
+.pet .sparks path { fill: #ffbe0b; }
+.pet .sweat { fill: #7ec8ff; stroke: #2b2d42; stroke-width: 1; }
+.pet .steam path { fill: none; stroke: #c0c4cc; stroke-width: 2; stroke-linecap: round; }
+.pet .zz { font: bold 10px system-ui, sans-serif; fill: #6c757d; }
+.pet .zz.small { font-size: 7px; }
+.pet .ear { fill: none; stroke: #2b2d42; stroke-width: 2; }
+.pet .body-group { transform-origin: 50px 90px; transform-box: view-box; }
+
+/* idle blink for open eyes */
+.pet .blink { animation: blink 4s infinite; transform-origin: 50px 52px; transform-box: view-box; }
+@keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+
+.mood-listening  .body-group { animation: breathe 3.5s ease-in-out infinite; }
+.mood-calm       .body-group { animation: breathe 4s ease-in-out infinite; }
+.mood-confident  .body-group { animation: nod 2.2s ease-in-out infinite; }
+.mood-excited    .body-group { animation: bounce .7s ease-in-out infinite; }
+.mood-nervous    .body-group { animation: shiver .18s linear infinite; }
+.mood-tense      .body-group { animation: puff 1.4s ease-in-out infinite; }
+.mood-low_energy .body-group { animation: droop 4s ease-in-out infinite; }
+.mood-excited .sparks, .mood-confident .sparks { animation: twinkle 1.2s ease-in-out infinite; }
+.mood-nervous .sweat { animation: drip 1.6s ease-in infinite; }
+.mood-tense .steam { animation: rise 1.4s ease-out infinite; }
+.mood-low_energy .zz { animation: float 3s ease-in-out infinite; }
+.mood-listening .ear { animation: twinkle 2s ease-in-out infinite; }
+
+@keyframes breathe { 0%,100% { transform: scale(1, 1); } 50% { transform: scale(1.03, .97); } }
+@keyframes nod     { 0%,100% { transform: rotate(0); } 30% { transform: rotate(-3deg); } 60% { transform: rotate(3deg); } }
+@keyframes bounce  { 0%,100% { transform: translateY(0) scale(1, 1); } 40% { transform: translateY(-9px) scale(.97, 1.04); } 80% { transform: translateY(0) scale(1.05, .94); } }
+@keyframes shiver  { 0% { transform: translateX(0); } 25% { transform: translateX(-1px); } 75% { transform: translateX(1px); } }
+@keyframes puff    { 0%,100% { transform: scale(1); } 50% { transform: scale(1.05); } }
+@keyframes droop   { 0%,100% { transform: scale(1, 1) translateY(0); } 50% { transform: scale(1.04, .93) translateY(2px); } }
+@keyframes twinkle { 0%,100% { opacity: .2; } 50% { opacity: 1; } }
+@keyframes drip    { 0% { transform: translateY(0); opacity: 1; } 100% { transform: translateY(12px); opacity: 0; } }
+@keyframes rise    { 0% { transform: translateY(4px); opacity: 0; } 50% { opacity: .9; } 100% { transform: translateY(-6px); opacity: 0; } }
+@keyframes float   { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+
+@media (prefers-reduced-motion: reduce) { .pet * { animation: none !important; } }

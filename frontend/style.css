@@ -1,0 +1,61 @@
+:root {
+  --bg: #f5f1ea; --card: #fffdf8; --ink: #2b2d42; --muted: #6c757d; --accent: #3a86ff;
+  --danger: #d62828; --ok: #2a9d8f; --line: #e3ddd2;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); }
+.hidden { display: none !important; }
+.topbar { display: flex; gap: .5rem; align-items: center; padding: .6rem 1rem; -webkit-app-region: drag; }
+.topbar button { -webkit-app-region: no-drag; }
+.brand { font-weight: 700; margin-right: auto; }
+.pill { font-size: .75rem; padding: .15rem .55rem; border-radius: 99px; background: #e9ecef; color: var(--muted); }
+.pill.on { background: #d8f3dc; color: #1b4332; }
+.pill.rec { background: #ffccd5; color: #9d0208; }
+.screen { display: grid; gap: 1rem; padding: 0 1rem 1rem; max-width: 760px; margin: 0 auto; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 1.2rem 1.4rem; }
+h1 { font-size: 1.3rem; margin: 0 0 1rem; } h2 { font-size: 1.05rem; margin: 0 0 .6rem; }
+label { display: grid; gap: .3rem; margin-bottom: .8rem; font-size: .9rem; }
+select, button { font: inherit; padding: .5rem .8rem; border-radius: 8px; border: 1px solid var(--line); background: #fff; }
+button { cursor: pointer; }
+button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+button.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+button.ghost { background: transparent; color: inherit; }
+button.danger.ghost { color: var(--danger); }
+.note { font-size: .8rem; color: var(--muted); line-height: 1.45; }
+.models { font-size: .85rem; margin: .4rem 0 1rem; display: grid; gap: .2rem; }
+.sessions { list-style: none; padding: 0; margin: 0 0 .8rem; max-height: 220px; overflow: auto; }
+.sessions li { display: flex; justify-content: space-between; padding: .35rem 0; border-bottom: 1px dashed var(--line); font-size: .85rem; cursor: pointer; }
+.live { display: grid; justify-items: center; gap: .6rem; }
+.pet { width: 220px; height: 220px; }
+.mood-text { font-size: 1.1rem; font-weight: 600; text-align: center; min-height: 1.5em; }
+.confidence { display: flex; gap: .5rem; align-items: center; font-size: .75rem; color: var(--muted); }
+.bar { width: 140px; height: 6px; background: #e9ecef; border-radius: 4px; overflow: hidden; }
+#confBar { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
+.level { width: 100%; height: 4px; background: #e9ecef; border-radius: 4px; overflow: hidden; }
+#levelBar { height: 100%; width: 0; background: var(--ok); transition: width .15s; }
+.transcript { width: 100%; min-height: 6em; max-height: 14em; overflow: auto; padding: .8rem; background: #fff;
+  border: 1px solid var(--line); border-radius: 10px; line-height: 1.5; font-size: .95rem; }
+.prov { color: var(--muted); font-style: italic; }
+.status { font-size: .8rem; color: var(--muted); min-height: 1.2em; text-align: center; }
+.status.warning { color: #b5651d; } .status.error { color: var(--danger); }
+.row { display: flex; gap: .6rem; margin-top: 1rem; }
+.summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: .6rem; margin-bottom: 1rem; }
+.stat { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: .6rem .8rem; }
+.stat b { display: block; font-size: 1.2rem; }
+.stat span { font-size: .75rem; color: var(--muted); }
+table { border-collapse: collapse; width: 100%; font-size: .85rem; margin-bottom: 1rem; }
+td, th { border-bottom: 1px solid var(--line); padding: .3rem .4rem; text-align: left; }
+
+/* presentation / meeting modes: less on screen while speaking */
+body.mode-presentation .transcript { min-height: 2.5em; max-height: 4em; font-size: .85rem; }
+body.mode-meeting .transcript, body.mode-meeting .confidence { display: none; }
+
+/* compact floating window (Electron or the Compact button) */
+body.compact .topbar .brand, body.compact .topbar #conn { display: none; }
+body.compact .screen { padding: 0 .4rem .4rem; }
+body.compact .card { padding: .6rem; border-radius: 10px; }
+body.compact .pet { width: 150px; height: 150px; }
+body.compact .mood-text { font-size: .9rem; }
+body.compact .transcript { min-height: 2.5em; max-height: 4em; font-size: .8rem; }
+body.compact .confidence { display: none; }

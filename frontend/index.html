@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chi-Chi</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="pet/moods.css">
+</head>
+<body>
+  <header class="topbar">
+    <span class="brand">Chi-Chi</span>
+    <span id="conn" class="pill off" title="Connection to the local backend">offline</span>
+    <span id="mic" class="pill off" title="Microphone">mic off</span>
+    <button id="compactBtn" class="ghost" title="Small floating view">Compact</button>
+  </header>
+
+  <!-- Screen 1: setup -->
+  <main id="screen-setup" class="screen">
+    <section class="card">
+      <h1>Start a session</h1>
+      <label>Mode
+        <select id="mode">
+          <option value="practice">Practice (full feedback)</option>
+          <option value="presentation">Presentation (pet only, minimal text)</option>
+          <option value="meeting">Meeting (pet only, no transcript on screen)</option>
+        </select>
+      </label>
+      <label>Microphone
+        <select id="device"><option value="">System default</option></select>
+      </label>
+      <div class="models">
+        <div>Emotion model: <b id="emoReady">loading...</b></div>
+        <div>Speech recognition: <b id="asrReady">loading...</b></div>
+      </div>
+      <button id="startBtn" class="primary">Start</button>
+      <p class="note">Everything runs on this laptop. No audio leaves the device, and raw audio is not saved
+        unless you turn it on in <code>config.json</code>. The pet shows an <em>estimate</em> of how your voice
+        sounds, not how you feel. Noise, accent, language and personal speaking style all affect it.</p>
+    </section>
+    <section class="card">
+      <h2>Past sessions</h2>
+      <ul id="sessionList" class="sessions"></ul>
+      <button id="deleteAllBtn" class="danger ghost">Delete all saved sessions</button>
+    </section>
+  </main>
+
+  <!-- Screen 2: live -->
+  <main id="screen-live" class="screen hidden">
+    <section class="card live">
+      <div id="pet" class="pet"></div>
+      <div id="moodText" class="mood-text">Listening...</div>
+      <div class="confidence" title="How sure the model is about its top estimate">
+        <span>estimate confidence</span><div class="bar"><div id="confBar"></div></div>
+      </div>
+      <div id="level" class="level"><div id="levelBar"></div></div>
+      <div id="transcriptBox" class="transcript">
+        <span id="finalText"></span> <span id="confirmedText"></span> <span id="provText" class="prov"></span>
+      </div>
+      <div id="status" class="status"></div>
+      <button id="stopBtn" class="danger">Stop session</button>
+    </section>
+  </main>
+
+  <!-- Screen 3: summary -->
+  <main id="screen-summary" class="screen hidden">
+    <section class="card">
+      <h1>Session summary</h1>
+      <div id="summary"></div>
+      <div class="row">
+        <button id="againBtn" class="primary">New session</button>
+        <button id="deleteBtn" class="danger ghost">Delete this session</button>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "asr_model": "small",
+  "asr_language": "en",
+  "asr_device": "cpu",
+  "ema_alpha": 0.3,
+  "mood_hold_s": 2.0,
+  "save_raw_audio": false
+}
