@@ -1,14 +1,10 @@
-# Chi-Chi Python packages (pinned to the latest stable versions on 2026-12-08)
-# Needs Python 3.14 (64-bit). Python 3.15 won't work yet because onnxruntime has no 3.15 wheels.
+# Chi-Chi live application Python packages (pinned to stable versions on 2026-12-08)
 # On Linux the normal torch wheel already has CUDA. On Windows with an NVIDIA GPU, install torch
 # first with the command from pytorch.org/get-started/locally, then run pip install -r requirements.txt
 
-# --- deep learning / models ---
+# --- inference / models ---
 torch==2.15.0
-transformers==5.27.0
 huggingface_hub==2.6.0
-onnx==1.23.2
-onnxscript==0.7.2
 onnxruntime==1.32.0
 faster-whisper==1.2.1
 ctranslate2==4.9.2
@@ -19,17 +15,9 @@ sounddevice==0.5.6
 soundfile==0.14.0
 soxr==1.2.0
 opensmile==2.6.0
-
-# --- training / evaluation ---
 numpy==2.5.5
-scikit-learn==1.9.1
-lightgbm==4.7.0
-pandas==3.1.2
-matplotlib==3.11.2
-jiwer==4.0.0
-tqdm==4.70.1
 
-# --- app ---
+# --- web app ---
 fastapi==0.165.2
 uvicorn[standard]==0.56.0
 

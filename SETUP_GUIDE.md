@@ -3,9 +3,11 @@
 These are the steps to go from a fresh laptop to a trained emotion model, the experiment results
 we need for the course, and the working app. Tick things off as you go.
 
-The project lives in `~/Documents/Projects/Chi-Chi`. Run every command from that folder unless a
-step says otherwise. Commands are written for Windows (PowerShell) first, with the Linux version
-next to them when it's different.
+The project is split into two self-contained folders inside `Chi-Chi`:
+- `model_training/` — dataset prep, feature extraction, model training, ONNX export, and experiments
+- `application/` — the live FastAPI server, web pet UI, optional Electron window, and exported ONNX model
+
+Run training/experiment commands from `Chi-Chi/model_training`, and app commands from `Chi-Chi/application`. Commands are written for Windows (PowerShell) first, with the Linux version next to them when it's different.
 
 Rough times on a laptop without a GPU: installs take about 30 min, downloads 1 to 2 h (depends on
 your internet), feature extraction 30 to 60 min, training 5 min, and each ASR experiment 10 to 30 min.
@@ -50,20 +52,24 @@ Linux (Ubuntu/Debian):
 
 ## Part 2: make the Python environment
 
+Each folder has its own `requirements.txt`. You can create one shared `.venv` at the `Chi-Chi` root or separate `.venv` folders inside `application/` and `model_training/`:
+
 ```powershell
-cd ~/Documents/Projects/Chi-Chi
-py -3.14 -m venv .venv                 # Linux: python3.14 -m venv .venv   (or: uv venv -p 3.14 .venv)
+# Shared environment (or run inside application\ / model_training\ separately)
+cd Chi-Chi
+python -m venv .venv                   # Linux: python3 -m venv .venv
 .\.venv\Scripts\Activate.ps1           # Linux: source .venv/bin/activate
 python -m pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r application\requirements.txt -r model_training\requirements.txt
 ```
 
 - [ ] The environment is made and activated (your prompt starts with `(.venv)`)
-- [ ] `pip install -r requirements.txt` finished with no errors
+- [ ] `pip install` finished with no errors
 - [ ] Windows with an NVIDIA GPU only (optional): before the last line, install the CUDA build of PyTorch
-      with the command from pytorch.org/get-started/locally, then run `pip install -r requirements.txt`.
+      with the command from pytorch.org/get-started/locally, then install the requirements.
       On Linux the normal torch from pip already supports the GPU.
-- [ ] Test: `python -m pytest -q tests` and all tests pass
+- [ ] Test app: `cd application; python -m pytest -q tests`
+- [ ] Test training: `cd model_training; python -m pytest -q tests`
 - [ ] Mic test: `python -c "import sounddevice as sd; print(sd.query_devices())"` lists your microphone
 
 If Windows says `DLL load failed`, install the latest "Microsoft Visual C++ Redistributable (x64)"
@@ -71,7 +77,7 @@ from Microsoft and try again.
 
 ## Part 3: download the datasets (all free and open)
 
-All the data goes in `data/raw/`. It's in `.gitignore`, so it never gets committed.
+Run Parts 3 and 4 from the `model_training/` folder. All data goes in `model_training/data/raw/`. It's in `.gitignore`, so it never gets committed.
 
 | Dataset | What we use it for | Licence | Size |
 |---|---|---|---|
@@ -129,16 +135,19 @@ python training\extract_features.py --dataset cremad  --kind egemaps
 python training\extract_features.py --dataset ravdess --kind egemaps
 python training\train_baseline.py          # eGeMAPS + SVM / LightGBM baseline
 python training\train_head.py              # WavLM Base+ head, 3 seeds
-python training\export_onnx.py             # makes models\emotion_int8.onnx and compares fp32 vs int8
+python training\export_onnx.py             # exports ..\application\models\emotion_int8.onnx and compares fp32 vs int8
 ```
-- [ ] `data/features/` has four `.npz` files
-- [ ] `results/emotion/` has JSON files and confusion matrix PNGs for the baseline and the WavLM head
-- [ ] `models/emotion_int8.onnx` and `models/emotion_meta.json` exist
-- [ ] `results/emotion/quantization.json` exists (size, speed and accuracy for fp32 vs int8)
+- [ ] `model_training/data/features/` has four `.npz` files
+- [ ] `model_training/results/emotion/` has JSON files and confusion matrix PNGs for the baseline and the WavLM head
+- [ ] `application/models/emotion_int8.onnx` and `application/models/emotion_meta.json` exist
+- [ ] `model_training/results/emotion/quantization.json` exists (size, speed and accuracy for fp32 vs int8)
 
 ## Part 5: run the app
 
+Run from the `application/` folder:
+
 ```powershell
+cd application
 python -m backend.main
 ```
 Open http://127.0.0.1:8000 in Chrome or Edge. The first time it starts it downloads Whisper `small` (~0.5 GB).
@@ -146,16 +155,16 @@ Open http://127.0.0.1:8000 in Chrome or Edge. The first time it starts it downlo
 - [ ] The setup screen says "Emotion model: ready" and "Speech recognition: ready"
 - [ ] Pick your microphone and a mode, press Start, talk for a minute, press Stop
 - [ ] The summary screen shows words per minute, filler words and mood time
-- [ ] Floating window (optional): in a second terminal run `cd desktop`, `npm install` (only the first time)
+- [ ] Floating window (optional): in a second terminal run `cd application\desktop`, `npm install` (only the first time)
       and `npm start`. A small pet that stays on top shows up in the bottom right corner, above Zoom/Teams.
 
-Settings go in `config.json` (copy `config.example.json` to start). For example `"asr_model": "base"`
+Settings go in `application/config.json` (copy `application/config.example.json` to start). For example `"asr_model": "base"`
 on a slow laptop, `"asr_language": "id"` for Indonesian, and `"save_raw_audio": true` only if the
-speaker agrees. Sessions are saved as JSON in `sessions/` and you can delete them in the app.
+speaker agrees. Sessions are saved as JSON in `application/sessions/` and you can delete them in the app.
 
 ## Part 6: run the experiments (needed for the course)
 
-Each command saves a JSON, a CSV and an error analysis markdown file in `results/`.
+Run these from the `model_training/` folder. Each command saves a JSON, a CSV and an error analysis markdown file in `model_training/results/`.
 Use `--limit 300` to keep runs short. Use the same `--limit` and `--seed` for every condition so
 they all use the same utterances.
 

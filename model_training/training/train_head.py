@@ -4,7 +4,7 @@
     python training/train_head.py --seeds 0 --epochs 30
 
 What it makes:
-    models/emotion_head.pt                     head weights + config (used by export_onnx.py)
+    checkpoints/emotion_head.pt                head weights + config (used by export_onnx.py)
     results/emotion/wavlm_head_*.json          accuracy, UAR, macro-F1, per-class, confusion matrix
     results/emotion/wavlm_head_*_cm.png        confusion matrix figures for the report
     results/emotion/wavlm_layer_weights.png    which WavLM layers the head relies on
@@ -18,7 +18,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from common import (FEATURES, LABELS, MODELS, RESULTS, emotion_metrics, report_metrics,
+from common import (CHECKPOINTS, FEATURES, LABELS, RESULTS, emotion_metrics, report_metrics,
                     save_confusion_png, write_json)
 from model import EmotionHead
 
@@ -134,10 +134,10 @@ def main():
     fig.tight_layout()
     fig.savefig(out_dir / "wavlm_layer_weights.png", dpi=160)
 
-    MODELS.mkdir(exist_ok=True)
-    torch.save({"state_dict": model.state_dict(), "config": model.config, "labels": LABELS},
-               MODELS / "emotion_head.pt")
-    print(f"\nSaved head to {MODELS / 'emotion_head.pt'}. Next: python training/export_onnx.py")
+    CHECKPOINTS.mkdir(parents=True, exist_ok=True)
+    ckpt_path = CHECKPOINTS / "emotion_head.pt"
+    torch.save({"state_dict": model.state_dict(), "config": model.config, "labels": LABELS}, ckpt_path)
+    print(f"\nSaved head to {ckpt_path}. Next: python training/export_onnx.py")
 
 
 if __name__ == "__main__":

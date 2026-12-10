@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+models/*.onnx
+models/*.pt
+sessions/
+desktop/node_modules/
+config.json
+.pytest_cache/

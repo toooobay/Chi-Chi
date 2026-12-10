@@ -5,25 +5,28 @@ to int8, and checks how much accuracy we lose and how much speed and size we gai
     python training/export_onnx.py --eval-clips 300 # compare on fewer test clips (faster)
 
 What it makes:
-    models/emotion_fp32.onnx, models/emotion_int8.onnx, models/emotion_meta.json
-    results/emotion/quantization.json    fp32 vs int8: size, latency per 3 s window, accuracy/UAR
+    checkpoints/emotion_fp32.onnx                intermediate fp32 ONNX model
+    ../application/models/emotion_int8.onnx      quantized live app model (override with --out-dir)
+    ../application/models/emotion_meta.json      label order & model metadata
+    results/emotion/quantization.json            fp32 vs int8: size, latency per 3 s window, accuracy/UAR
 """
 from __future__ import annotations
 
 import argparse
 import json
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
 
-from common import LABELS, MANIFESTS, MODELS, RESULTS, SR, emotion_metrics, load_audio, write_json
+from common import CHECKPOINTS, LABELS, MANIFESTS, MODELS, RESULTS, SR, emotion_metrics, load_audio, write_json
 from model import EmotionHead, WavLMEmotion
 
 WAVLM = "microsoft/wavlm-base-plus"
 
 
-def build(random_init: bool = False):
+def build(random_init: bool = False, checkpoint: Path | None = None):
     from transformers import AutoFeatureExtractor, WavLMConfig, WavLMModel
 
     if random_init:  # only for the self-test (nothing to download)
@@ -33,7 +36,10 @@ def build(random_init: bool = False):
         fe = AutoFeatureExtractor.from_pretrained(WAVLM)
         normalize = bool(getattr(fe, "do_normalize", False))
         wavlm = WavLMModel.from_pretrained(WAVLM)
-        ckpt = torch.load(MODELS / "emotion_head.pt", map_location="cpu")
+        ckpt_path = checkpoint or (CHECKPOINTS / "emotion_head.pt")
+        if not ckpt_path.exists() and (MODELS / "emotion_head.pt").exists():
+            ckpt_path = MODELS / "emotion_head.pt"
+        ckpt = torch.load(ckpt_path, map_location="cpu")
         assert ckpt["labels"] == LABELS, "label order changed since training"
         head = EmotionHead(**ckpt["config"])
         head.load_state_dict(ckpt["state_dict"])
@@ -83,13 +89,18 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--eval-clips", type=int, default=0, help="0 = all CREMA-D test clips")
     ap.add_argument("--self-test", action="store_true", help="random weights, checks the export only")
+    ap.add_argument("--checkpoint", type=Path, default=None, help="path to emotion_head.pt")
+    ap.add_argument("--out-dir", type=Path, default=MODELS, help="where to write emotion_int8.onnx and emotion_meta.json")
     args = ap.parse_args()
 
-    MODELS.mkdir(exist_ok=True)
-    fp32, int8 = MODELS / "emotion_fp32.onnx", MODELS / "emotion_int8.onnx"
+    CHECKPOINTS.mkdir(parents=True, exist_ok=True)
+    out_dir = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
     if args.self_test:
-        fp32, int8 = MODELS / "selftest_fp32.onnx", MODELS / "selftest_int8.onnx"
-    model, normalize = build(random_init=args.self_test)
+        fp32, int8 = CHECKPOINTS / "selftest_fp32.onnx", CHECKPOINTS / "selftest_int8.onnx"
+    else:
+        fp32, int8 = CHECKPOINTS / "emotion_fp32.onnx", out_dir / "emotion_int8.onnx"
+    model, normalize = build(random_init=args.self_test, checkpoint=args.checkpoint)
 
     print("Exporting to ONNX ...")
     export(model, fp32)
@@ -112,7 +123,7 @@ def main():
     if not args.self_test:
         meta = {"labels": LABELS, "sample_rate": SR, "normalize_inside_model": normalize,
                 "encoder": WAVLM, "window_s": 3.0}
-        (MODELS / "emotion_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        (out_dir / "emotion_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
         import pandas as pd
         df = pd.read_csv(MANIFESTS / "cremad.csv")
         df = df[df.split == "test"]

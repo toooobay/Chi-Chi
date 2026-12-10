@@ -10,13 +10,16 @@ import numpy as np
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from backend.mood_rules import LABELS  # noqa: E402  (the label order is defined in one place)
+# Must stay in sync with application/backend/mood_rules.py (validated at runtime via emotion_meta.json)
+LABELS = ["anger", "disgust", "fear", "happy", "neutral", "sad"]
 
 SR = 16_000
 DATA = ROOT / "data"
 MANIFESTS = DATA / "manifests"
 FEATURES = DATA / "features"
-MODELS = ROOT / "models"
+CHECKPOINTS = ROOT / "checkpoints"
+APP_MODELS = ROOT.parent / "application" / "models"
+MODELS = APP_MODELS if APP_MODELS.parent.exists() else ROOT / "models"
 RESULTS = ROOT / "results"
 
 

@@ -2,11 +2,12 @@
 __pycache__/
 *.pyc
 data/
-models/*.onnx
-models/*.pt
+checkpoints/
+**/models/*.onnx
+**/models/*.pt
 sessions/
-results/**/*_utts.csv
-desktop/node_modules/
+**/results/**/*_utts.csv
+**/desktop/node_modules/
 config.json
 .ipynb_checkpoints/
 .pytest_cache/

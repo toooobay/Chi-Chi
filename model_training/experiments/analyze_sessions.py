@@ -1,7 +1,8 @@
 """Makes the latency table from our real sessions (the numbers for "Targets to measure").
 
-    python experiments/analyze_sessions.py                 # all sessions in sessions/
+    python experiments/analyze_sessions.py                 # all sessions in ../application/sessions/
     python experiments/analyze_sessions.py --since 20261210
+    python experiments/analyze_sessions.py --sessions-dir /path/to/sessions
 
 Emotion update delay  = time from the last audio sample of a 3 s window to the mood message.
 Transcript delay      = time from the last audio sample sent to Whisper to the text message.
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from pathlib import Path
 
 import numpy as np
 
@@ -26,10 +28,15 @@ def stats(v):
 
 
 def main():
+    default_sessions = ROOT.parent / "application" / "sessions"
+    if not default_sessions.parent.exists():
+        default_sessions = ROOT / "sessions"
     ap = argparse.ArgumentParser()
     ap.add_argument("--since", default="", help="only session ids >= this prefix (YYYYMMDD)")
+    ap.add_argument("--sessions-dir", type=Path, default=default_sessions,
+                    help="directory containing saved session JSON files")
     args = ap.parse_args()
-    files = sorted(p for p in (ROOT / "sessions").glob("*.json") if p.stem >= args.since)
+    files = sorted(p for p in args.sessions_dir.glob("*.json") if p.stem >= args.since)
     emo, emo_rtf, part, fin, asr_rtf, models = [], [], [], [], [], set()
     for p in files:
         s = json.loads(p.read_text(encoding="utf-8"))
