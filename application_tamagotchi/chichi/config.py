@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,30 @@ class AppConfig:
     happy_excited_threshold: float = 0.6
     loudness_calibration_seconds: float = 30.0
     onnx_threads: int = 2
+    # Selected microphone name (None = System Default)
+    input_device: Optional[str] = None
+    _config_path: Optional[Path] = field(default=None, repr=False, compare=False)
+
+    def save_input_device(self, device_name: Optional[str]) -> None:
+        """Update selected input microphone and persist to config.json if loaded from disk."""
+        cleaned = device_name.strip() if isinstance(device_name, str) else None
+        if not cleaned or cleaned.lower() == "system default":
+            cleaned = None
+        self.input_device = cleaned
+
+        if self._config_path is None:
+            return
+        try:
+            raw: Dict[str, Any] = {}
+            if self._config_path.exists():
+                raw = json.loads(self._config_path.read_text(encoding="utf-8"))
+            if cleaned is None:
+                raw.pop("input_device", None)
+            else:
+                raw["input_device"] = cleaned
+            self._config_path.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+        except Exception as exc:
+            logger.warning("Could not persist input_device to %s: %s", self._config_path, exc)
 
     @classmethod
     def load(cls, config_path: Path) -> "AppConfig":
@@ -65,6 +89,13 @@ class AppConfig:
         silence_timeout = _float("silence_timeout_seconds", 4.0, 0.2)
         default_auto_trigger = max(silence_timeout + 2.5, 5.0)
 
+        raw_device = raw.get("input_device")
+        input_device = (
+            raw_device.strip()
+            if isinstance(raw_device, str) and raw_device.strip()
+            else (str(raw_device) if isinstance(raw_device, int) else None)
+        )
+
         return cls(
             silence_timeout_seconds=silence_timeout,
             transition_duration_ms=_int("transition_duration_ms", 200, 0),
@@ -85,4 +116,6 @@ class AppConfig:
             happy_excited_threshold=min(1.0, _float("happy_excited_threshold", 0.6, 0.1)),
             loudness_calibration_seconds=_float("loudness_calibration_seconds", 30.0, 1.0),
             onnx_threads=_int("onnx_threads", 2, 1),
+            input_device=input_device,
+            _config_path=config_path,
         )

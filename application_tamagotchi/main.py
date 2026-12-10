@@ -135,6 +135,8 @@ def create_app_window(
     ).load_all()
 
     active_predictor = predictor or build_default_predictor(root, config, force_mock=force_mock)
+    if predictor is None and config.input_device:
+        active_predictor.set_input_device(config.input_device)
 
     state_machine = PetStateMachine(config=config, predictor=active_predictor)
     window = TamagotchiWindow(

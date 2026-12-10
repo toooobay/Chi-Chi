@@ -52,13 +52,18 @@ INDICATOR_RECT: Tuple[int, int, int, int] = (111, 273, 45, 45)
 MIC_BUTTON_RECT: Tuple[int, int, int, int] = (159, 285, 45, 45)
 CLOSE_BUTTON_RECT: Tuple[int, int, int, int] = (204, 273, 45, 45)
 
-# Bottom-right hover-only resize button rect (11x11 art pixels @ 3x = 33x33 px, touching shell rim)
-RESIZE_BUTTON_RECT: Tuple[int, int, int, int] = (246, 303, 33, 33)
+# Bottom-right hover-only setting & resize button rects (stacked vertically outside right shell rim)
+SETTING_BUTTON_RECT: Tuple[int, int, int, int] = (272, 263, 36, 36)
+RESIZE_BUTTON_RECT: Tuple[int, int, int, int] = (272, 302, 36, 36)
+
+# Base wooden-board settings panel dimensions (matches cropped wooden_board.png ~1.549:1 aspect)
+SETTINGS_PANEL_BASE_SIZE: Tuple[int, int] = (248, 160)
 
 # Interactive circular hit-test radii in base coordinates (generous around 9x9/13x13 art circles)
 MIC_BUTTON_HIT_RADIUS: float = 19.5
 CLOSE_BUTTON_HIT_RADIUS: float = 18.0
-RESIZE_BUTTON_HIT_RADIUS: float = 16.5
+SETTING_BUTTON_HIT_RADIUS: float = 17.5
+RESIZE_BUTTON_HIT_RADIUS: float = 17.5
 
 # Allowed dynamic resize scale bounds and click-to-cycle presets
 MIN_WINDOW_SCALE: float = 0.5

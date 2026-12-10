@@ -8,8 +8,18 @@ import logging
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
-from PyQt6.QtCore import QRect, Qt
-from PyQt6.QtGui import QColor, QFont, QIcon, QImage, QImageReader, QPainter, QPen, QPixmap
+from PyQt6.QtCore import QPoint, QRect, Qt
+from PyQt6.QtGui import (
+    QColor,
+    QFont,
+    QFontDatabase,
+    QIcon,
+    QImage,
+    QImageReader,
+    QPainter,
+    QPen,
+    QPixmap,
+)
 
 from chichi.constants import (
     BASE_WINDOW_SIZE,
@@ -18,6 +28,8 @@ from chichi.constants import (
     MIC_BUTTON_RECT,
     PET_SCREEN_RECT,
     RESIZE_BUTTON_RECT,
+    SETTING_BUTTON_RECT,
+    SETTINGS_PANEL_BASE_SIZE,
     STATE_PLACEHOLDER_COLORS,
     VALID_STATES,
 )
@@ -72,7 +84,10 @@ class AssetBundle:
     mic_off_button: ButtonSprites
     mic_on_button: ButtonSprites
     close_button: ButtonSprites
+    setting_button: ButtonSprites
     resize_button: ButtonSprites
+    wooden_board_image: QImage
+    pixel_font_family: str
     app_icon: QIcon
     logo_pixmap: Optional[QPixmap]
     splash_animation: Optional[SpriteAnimation]
@@ -376,6 +391,198 @@ def _create_pixel_resize_button_sprites(pixel_size: int = 3) -> ButtonSprites:
     )
 
 
+def _create_pixel_setting_button_sprites(pixel_size: int = 3) -> ButtonSprites:
+    """Fallback 11x11 art-pixel circular gold gear button when setting_normal.png is missing."""
+    grid = [
+        "...#####...",
+        ".##LLLLF##.",
+        ".#LF#F#FF#.",
+        "#LF#####SF#",
+        "#L##FFF##S#",
+        "#LF#FFF#FS#",
+        "#LF##F##FS#",
+        "#FS#####SS#",
+        ".#FS#F#SS#.",
+        ".##FSSSS##.",
+        "...#####...",
+    ]
+    normal_palette = {
+        "#": QColor(53, 41, 45, 255),
+        "L": QColor(255, 232, 152, 255),
+        "F": QColor(220, 166, 72, 255),
+        "S": QColor(176, 122, 44, 255),
+    }
+    pressed_palette = {
+        "#": QColor(42, 31, 35, 255),
+        "L": QColor(198, 156, 78, 255),
+        "F": QColor(168, 120, 48, 255),
+        "S": QColor(132, 90, 32, 255),
+    }
+    rows = len(grid)
+    cols = len(grid[0])
+    canvas_w = cols * pixel_size
+    canvas_h = (rows + 1) * pixel_size
+
+    def _render(pal: Dict[str, QColor], y_offset_art: int) -> QPixmap:
+        img = QImage(canvas_w, canvas_h, QImage.Format.Format_ARGB32)
+        img.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(img)
+        _configure_pixel_painter(painter)
+        for ay, row_str in enumerate(grid):
+            for ax, ch in enumerate(row_str):
+                color = pal.get(ch)
+                if color is not None:
+                    painter.fillRect(
+                        QRect(
+                            ax * pixel_size,
+                            (ay + y_offset_art) * pixel_size,
+                            pixel_size,
+                            pixel_size,
+                        ),
+                        color,
+                    )
+        painter.end()
+        return QPixmap.fromImage(img)
+
+    return ButtonSprites(
+        normal=_render(normal_palette, y_offset_art=0),
+        pressed=_render(pressed_palette, y_offset_art=1),
+    )
+
+
+def _create_wooden_board_placeholder(target_w: int, target_h: int) -> QImage:
+    """Pixel-art 4-plank nailed wooden signboard placeholder matching wooden_board.png."""
+    img = QImage(target_w, target_h, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(img)
+    _configure_pixel_painter(painter)
+
+    border = QColor(46, 25, 12, 255)
+    plank_main = QColor(189, 126, 58, 255)
+    plank_hi = QColor(214, 152, 78, 255)
+    plank_lo = QColor(148, 92, 39, 255)
+    nail = QColor(68, 56, 48, 255)
+
+    painter.fillRect(QRect(2, 0, target_w - 4, target_h), border)
+    painter.fillRect(QRect(0, 2, target_w, target_h - 4), border)
+    inner_h = target_h - 8
+    plank_h = max(8, inner_h // 4)
+    for i in range(4):
+        py = 4 + i * plank_h
+        ph = (target_h - 4 - py) if i == 3 else (plank_h - 2)
+        painter.fillRect(QRect(4, py, target_w - 8, max(2, ph)), plank_main)
+        painter.fillRect(QRect(4, py, target_w - 8, 2), plank_hi)
+        painter.fillRect(QRect(4, py + max(2, ph) - 2, target_w - 8, 2), plank_lo)
+
+    for nx in (10, target_w - 14):
+        for ny in (10, target_h - 14):
+            painter.fillRect(QRect(nx, ny, 4, 4), nail)
+    painter.end()
+    return img
+
+
+def _find_opaque_bbox_fast(image: QImage, probe_max: int = 160) -> Optional[QRect]:
+    """Locate the tight opaque bounding box of a high-res RGBA sprite in <2 ms via coarse probe."""
+    if image.isNull():
+        return None
+    w, h = image.width(), image.height()
+    if w <= 0 or h <= 0:
+        return None
+    pw = min(w, probe_max)
+    ph = min(h, probe_max)
+    probe = image.scaled(
+        pw,
+        ph,
+        Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.FastTransformation,
+    ).convertToFormat(QImage.Format.Format_ARGB32)
+
+    min_x, min_y = pw, ph
+    max_x, max_y = -1, -1
+    for py in range(ph):
+        for px in range(pw):
+            if probe.pixelColor(px, py).alpha() > 12:
+                if px < min_x:
+                    min_x = px
+                if px > max_x:
+                    max_x = px
+                if py < min_y:
+                    min_y = py
+                if py > max_y:
+                    max_y = py
+
+    if max_x < min_x or max_y < min_y:
+        return None
+
+    sx = w / float(pw)
+    sy = h / float(ph)
+    pad_x = int(sx) + 2
+    pad_y = int(sy) + 2
+    x0 = max(0, int(min_x * sx) - pad_x)
+    y0 = max(0, int(min_y * sy) - pad_y)
+    x1 = min(w, int((max_x + 1) * sx) + pad_x)
+    y1 = min(h, int((max_y + 1) * sy) + pad_y)
+    return QRect(x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+
+
+def _crop_image_to_square_box(
+    image: QImage,
+    bbox: QRect,
+    pad_ratio: float = 0.03,
+    y_shift_ratio: float = 0.0,
+) -> QImage:
+    """Crop an RGBA image around `bbox` into a centered square canvas preserving aspect ratio."""
+    rgba = image.convertToFormat(QImage.Format.Format_ARGB32)
+    cropped = rgba.copy(bbox)
+    side = max(cropped.width(), cropped.height())
+    pad = max(1, int(round(side * pad_ratio)))
+    canvas_side = side + 2 * pad
+    out = QImage(canvas_side, canvas_side, QImage.Format.Format_ARGB32)
+    out.fill(Qt.GlobalColor.transparent)
+    ox = pad + (side - cropped.width()) // 2
+    oy = pad + (side - cropped.height()) // 2 + int(round(canvas_side * y_shift_ratio))
+    painter = QPainter(out)
+    _configure_pixel_painter(painter)
+    painter.drawImage(QPoint(ox, oy), cropped)
+    painter.end()
+    return out
+
+
+_REGISTERED_FONT_PATHS: Dict[str, str] = {}
+
+
+def _load_pixel_font_family(assets_dir: Path) -> str:
+    """Load bundled Pixelify Sans font if present, falling back cleanly to system pixel/mono font."""
+    candidates = [
+        assets_dir / "fonts" / "PixelifySans.ttf",
+        assets_dir / "PixelifySans.ttf",
+    ]
+    fonts_dir = assets_dir / "fonts"
+    if fonts_dir.exists():
+        for extra in sorted(fonts_dir.glob("*.ttf")) + sorted(fonts_dir.glob("*.otf")):
+            if extra not in candidates:
+                candidates.append(extra)
+
+    for font_path in candidates:
+        if not font_path.exists():
+            continue
+        key = str(font_path.resolve())
+        if key in _REGISTERED_FONT_PATHS:
+            return _REGISTERED_FONT_PATHS[key]
+        font_id = QFontDatabase.addApplicationFont(key)
+        if font_id >= 0:
+            families = QFontDatabase.applicationFontFamilies(font_id)
+            if families:
+                _REGISTERED_FONT_PATHS[key] = families[0]
+                return families[0]
+
+    installed = set(QFontDatabase.families())
+    for preferred in ("Pixelify Sans", "Silkscreen", "Press Start 2P", "Consolas", "Courier New"):
+        if preferred in installed:
+            return preferred
+    return "Courier New"
+
+
 def _build_crisp_app_icon(logo_image: QImage) -> QIcon:
     """Build a multi-size QIcon using nearest-neighbor scaling for crisp taskbar & dock icons."""
     icon = QIcon()
@@ -521,9 +728,10 @@ class AssetLoader:
                 )
             indicators[state] = QPixmap.fromImage(scaled)
 
-        # 4. Interactive Buttons (Green Voice Toggle, Red Close, Hover Resize)
+        # 4. Interactive Buttons (Green Voice Toggle, Red Close, Hover Setting, Hover Resize)
         mic_rect = scale_rect(MIC_BUTTON_RECT, 1.0)
         close_rect = scale_rect(CLOSE_BUTTON_RECT, 1.0)
+        setting_rect = scale_rect(SETTING_BUTTON_RECT, 1.0)
         resize_rect = scale_rect(RESIZE_BUTTON_RECT, 1.0)
 
         mic_off_button = self._load_button_pair(
@@ -551,6 +759,21 @@ class AssetLoader:
             fallback_rgb=(225, 70, 75),
         )
 
+        setting_normal_path = self.assets_dir / "buttons" / "setting_normal.png"
+        setting_pressed_path = self.assets_dir / "buttons" / "setting_pressed.png"
+        if setting_normal_path.exists():
+            setting_button = self._load_button_pair(
+                normal_path=setting_normal_path,
+                pressed_path=setting_pressed_path,
+                target_w=setting_rect.width(),
+                target_h=setting_rect.height(),
+                fallback_label="SET",
+                fallback_rgb=(220, 166, 72),
+                trim_transparent=True,
+            )
+        else:
+            setting_button = _create_pixel_setting_button_sprites(pixel_size=3)
+
         resize_normal_path = self.assets_dir / "buttons" / "resize_normal.png"
         resize_pressed_path = self.assets_dir / "buttons" / "resize_pressed.png"
         if resize_normal_path.exists():
@@ -561,9 +784,34 @@ class AssetLoader:
                 target_h=resize_rect.height(),
                 fallback_label="RSZ",
                 fallback_rgb=(242, 224, 176),
+                trim_transparent=True,
+                flip_vertical=True,
             )
         else:
             resize_button = _create_pixel_resize_button_sprites(pixel_size=3)
+
+        # 4b. Wooden-board settings panel background (assets/misc/wooden_board.png) & Pixelify Sans font
+        board_candidates = (
+            self.assets_dir / "misc" / "wooden_board.png",
+            self.assets_dir / "wooden_board.png",
+        )
+        board_path = next((p for p in board_candidates if p.exists()), board_candidates[0])
+        board_raw = QImage(str(board_path)) if board_path.exists() else QImage()
+        if not board_raw.isNull():
+            board_rgba = board_raw.convertToFormat(QImage.Format.Format_ARGB32)
+            bbox = _find_opaque_bbox_fast(board_rgba, probe_max=200)
+            cropped_board = board_rgba.copy(bbox) if bbox is not None else board_rgba
+            wooden_board_image = _scale_image_crisp(
+                cropped_board,
+                SETTINGS_PANEL_BASE_SIZE[0] * 2,
+                SETTINGS_PANEL_BASE_SIZE[1] * 2,
+            )
+        else:
+            wooden_board_image = _create_wooden_board_placeholder(
+                SETTINGS_PANEL_BASE_SIZE[0],
+                SETTINGS_PANEL_BASE_SIZE[1],
+            )
+        pixel_font_family = _load_pixel_font_family(self.assets_dir)
 
         # 5. Application Logo (assets/splash/logo.png) and Animated Splash (assets/splash/splash.gif)
         logo_path = self.assets_dir / "splash" / "logo.png"
@@ -604,7 +852,10 @@ class AssetLoader:
             mic_off_button=mic_off_button,
             mic_on_button=mic_on_button,
             close_button=close_button,
+            setting_button=setting_button,
             resize_button=resize_button,
+            wooden_board_image=wooden_board_image,
+            pixel_font_family=pixel_font_family,
             app_icon=app_icon,
             logo_pixmap=logo_pixmap,
             splash_animation=splash_animation,
@@ -618,27 +869,59 @@ class AssetLoader:
         target_h: int,
         fallback_label: str,
         fallback_rgb: Tuple[int, int, int],
+        trim_transparent: bool = False,
+        flip_vertical: bool = False,
     ) -> ButtonSprites:
         normal_raw = QImage(str(normal_path)) if normal_path.exists() else QImage()
-        if not normal_raw.isNull():
-            normal_img = _scale_image_crisp(
-                normal_raw.convertToFormat(QImage.Format.Format_ARGB32),
-                target_w,
-                target_h,
+        pressed_raw = QImage(str(pressed_path)) if pressed_path.exists() else QImage()
+
+        if flip_vertical:
+            if not normal_raw.isNull():
+                normal_raw = (
+                    normal_raw.flipped(Qt.Orientation.Vertical)
+                    if hasattr(normal_raw, "flipped")
+                    else normal_raw.mirrored(False, True)
+                )
+            if not pressed_raw.isNull():
+                pressed_raw = (
+                    pressed_raw.flipped(Qt.Orientation.Vertical)
+                    if hasattr(pressed_raw, "flipped")
+                    else pressed_raw.mirrored(False, True)
+                )
+
+        shared_bbox: Optional[QRect] = None
+        if trim_transparent and not normal_raw.isNull():
+            b_norm = _find_opaque_bbox_fast(normal_raw)
+            b_pres = (
+                _find_opaque_bbox_fast(pressed_raw)
+                if not pressed_raw.isNull() and pressed_raw.size() == normal_raw.size()
+                else None
             )
+            if b_norm is not None and b_pres is not None:
+                shared_bbox = b_norm.united(b_pres)
+            else:
+                shared_bbox = b_norm
+
+        if not normal_raw.isNull():
+            norm_src = (
+                _crop_image_to_square_box(normal_raw, shared_bbox)
+                if shared_bbox is not None
+                else normal_raw.convertToFormat(QImage.Format.Format_ARGB32)
+            )
+            normal_img = _scale_image_crisp(norm_src, target_w, target_h)
         else:
             logger.warning("Missing button asset %s; using pixel-art placeholder.", normal_path)
             normal_img = _create_badge_placeholder(
                 fallback_label, fallback_rgb, target_w, target_h, self.scale
             )
 
-        pressed_raw = QImage(str(pressed_path)) if pressed_path.exists() else QImage()
         if not pressed_raw.isNull():
-            pressed_img = _scale_image_crisp(
-                pressed_raw.convertToFormat(QImage.Format.Format_ARGB32),
-                target_w,
-                target_h,
+            pres_src = (
+                _crop_image_to_square_box(pressed_raw, shared_bbox, y_shift_ratio=0.025)
+                if shared_bbox is not None
+                else pressed_raw.convertToFormat(QImage.Format.Format_ARGB32)
             )
+            pressed_img = _scale_image_crisp(pres_src, target_w, target_h)
         else:
             logger.info(
                 "Pressed sprite %s not found; synthesizing 2px downward darkened fallback.",

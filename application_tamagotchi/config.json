@@ -6,5 +6,6 @@
   "show_splash": true,
   "use_onnx_model": true,
   "model_path": "models/emotion_int8.onnx",
-  "model_meta_path": "models/emotion_meta.json"
+  "model_meta_path": "models/emotion_meta.json",
+  "input_device": "Microphone Array (Realtek(R) Audio)"
 }

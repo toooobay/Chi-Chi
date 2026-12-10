@@ -3,20 +3,47 @@
 from __future__ import annotations
 
 import math
-from typing import Optional
+import time
+from typing import List, Optional
 
 from PyQt6.QtCore import (
     QEasingCurve,
+    QEvent,
+    QObject,
+    QPoint,
     QPointF,
+    QRect,
     QTimer,
     QVariantAnimation,
     Qt,
     pyqtSignal,
 )
-from PyQt6.QtGui import QMouseEvent, QPainter, QPaintEvent, QPixmap
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtGui import (
+    QColor,
+    QFont,
+    QFontMetrics,
+    QGuiApplication,
+    QHideEvent,
+    QImage,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPaintEvent,
+    QPixmap,
+)
+from PyQt6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from chichi.asset_loader import ButtonSprites, SpriteAnimation
+from chichi.constants import SETTINGS_PANEL_BASE_SIZE
+from chichi.predictor import MicrophoneOption
 
 
 def _prepare_crisp_painter(painter: QPainter) -> None:
@@ -547,4 +574,574 @@ class HoverResizeButton(QWidget):
         painter.setOpacity(min(1.0, max(0.0, self._opacity)))
         pixmap = self._sprites.pressed if self._visually_pressed else self._sprites.normal
         painter.drawPixmap(self.rect(), pixmap)
+        painter.end()
+
+
+class HoverActionButton(QWidget):
+    """
+    Hover-only circular pixel-art action button (used for the Setting button above Resize).
+    Fades in smoothly on Tamagotchi hover and plays tactile press/release sprites.
+    """
+
+    clicked = pyqtSignal()
+
+    def __init__(
+        self,
+        sprites: ButtonSprites,
+        hit_radius: float,
+        tooltip: str = "",
+        fade_duration_ms: int = 120,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMouseTracking(True)
+        if tooltip:
+            self.setToolTip(tooltip)
+
+        self._sprites = sprites
+        self._hit_radius = max(4.0, hit_radius)
+        self._mouse_down_inside = False
+        self._visually_pressed = False
+        self._target_visible = False
+        self._opacity: float = 0.0
+
+        self._fade_anim = QVariantAnimation(self)
+        self._fade_anim.setDuration(max(0, fade_duration_ms))
+        self._fade_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._fade_anim.valueChanged.connect(self._on_fade_value_changed)
+        self._fade_anim.finished.connect(self._on_fade_finished)
+
+        self.hide()
+
+    @property
+    def is_pressed(self) -> bool:
+        return self._visually_pressed
+
+    @property
+    def is_revealed(self) -> bool:
+        return self._target_visible
+
+    @property
+    def current_opacity(self) -> float:
+        return self._opacity
+
+    def set_hit_radius(self, hit_radius: float) -> None:
+        self._hit_radius = max(4.0, hit_radius)
+
+    def show_on_hover(self) -> None:
+        if self._target_visible and self.isVisible():
+            return
+        self._target_visible = True
+        if not self.isVisible():
+            self.show()
+            self.raise_()
+        self._fade_anim.stop()
+        self._fade_anim.setStartValue(self._opacity)
+        self._fade_anim.setEndValue(1.0)
+        self._fade_anim.start()
+        self.update()
+
+    def hide_after_leave(self, immediate: bool = False) -> None:
+        if not self._target_visible and not self.isVisible():
+            return
+        self._target_visible = False
+        self._fade_anim.stop()
+        if immediate:
+            self._opacity = 0.0
+            self.hide()
+            return
+        self._fade_anim.setStartValue(self._opacity)
+        self._fade_anim.setEndValue(0.0)
+        self._fade_anim.start()
+
+    def stop(self) -> None:
+        self._fade_anim.stop()
+
+    def _on_fade_value_changed(self, value: object) -> None:
+        self._opacity = float(value)
+        self.update()
+
+    def _on_fade_finished(self) -> None:
+        if not self._target_visible and self._opacity <= 0.01:
+            self._opacity = 0.0
+            self.hide()
+
+    def is_point_inside_button(self, pos: QPointF) -> bool:
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        return math.hypot(pos.x() - cx, pos.y() - cy) <= self._hit_radius
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self._target_visible
+            and self.is_point_inside_button(event.position())
+        ):
+            self._mouse_down_inside = True
+            self._visually_pressed = True
+            self.update()
+            event.accept()
+            return
+        event.ignore()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        inside = self.is_point_inside_button(event.position())
+        if self._mouse_down_inside:
+            if inside != self._visually_pressed:
+                self._visually_pressed = inside
+                self.update()
+            event.accept()
+            return
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor if inside else Qt.CursorShape.ArrowCursor
+        )
+        event.ignore()
+
+    def leaveEvent(self, event: object) -> None:
+        if not self._mouse_down_inside:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._mouse_down_inside:
+            was_inside = self.is_point_inside_button(event.position())
+            self._mouse_down_inside = False
+            self._visually_pressed = False
+            self.update()
+            event.accept()
+            if was_inside:
+                self.clicked.emit()
+            return
+        event.ignore()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        if self._opacity <= 0.005:
+            return
+        painter = QPainter(self)
+        _prepare_crisp_painter(painter)
+        painter.setOpacity(min(1.0, max(0.0, self._opacity)))
+        pixmap = self._sprites.pressed if self._visually_pressed else self._sprites.normal
+        painter.drawPixmap(self.rect(), pixmap)
+        painter.end()
+
+
+class _PixelComboBox(QComboBox):
+    """QComboBox that paints a crisp pixel-art downward arrow inside the right gold drop-down button."""
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        _prepare_crisp_painter(painter)
+        drop_w = 22
+        cx = self.width() - (drop_w // 2) - 1
+        cy = self.height() // 2
+        arrow_color = QColor(46, 34, 37, 255)
+        # 3-row stepped pixel triangle (width 7 -> 5 -> 3 -> 1)
+        for row, half_w in enumerate((3, 2, 1, 0)):
+            y = cy - 2 + row
+            painter.fillRect(QRect(cx - half_w, y, half_w * 2 + 1, 1), arrow_color)
+        painter.end()
+
+
+class _ShadowedPixelLabel(QLabel):
+    """Pixelify Sans label with a crisp 1px dark-wood pixel drop shadow for high contrast on wood planks."""
+
+    def __init__(
+        self,
+        text: str = "",
+        text_color: QColor = QColor(255, 248, 228),
+        shadow_color: QColor = QColor(42, 22, 10),
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(text, parent)
+        self._text_color = text_color
+        self._shadow_color = shadow_color
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        _prepare_crisp_painter(painter)
+        painter.setFont(self.font())
+        align = int(self.alignment())
+        rect = self.rect()
+        painter.setPen(self._shadow_color)
+        painter.drawText(rect.translated(1, 1), align, self.text())
+        painter.setPen(self._text_color)
+        painter.drawText(rect, align, self.text())
+        painter.end()
+
+
+class MicSettingsPanel(QWidget):
+    """
+    Frameless pixel-art wooden signboard panel (`assets/misc/wooden_board.png`) rendered
+    above the Tamagotchi shell with Pixelify Sans typography for choosing Chi-Chi's microphone.
+
+    Closes when the [X] button is pressed, Escape is pressed, or the user clicks outside the panel.
+    """
+
+    microphone_selected = pyqtSignal(object)
+    panel_closed = pyqtSignal()
+
+    def __init__(
+        self,
+        board_image: QImage,
+        font_family: str = "Pixelify Sans",
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        flags = (
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.NoDropShadowWindowHint
+        )
+        super().__init__(parent, flags)
+        self._board_image = board_image
+        self._font_family = font_family
+        self._panel_scale: float = 1.0
+        self._updating_items = False
+        self._filter_installed = False
+        self._was_activated = False
+        self.last_outside_close_monotonic: float = 0.0
+        self.last_outside_close_pos: QPoint = QPoint(-99999, -99999)
+
+        self.setWindowTitle("Chi-Chi Microphone Settings")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setSpacing(6)
+
+        header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(6)
+
+        self.title_label = _ShadowedPixelLabel(
+            "MICROPHONE",
+            text_color=QColor(255, 248, 228),
+            shadow_color=QColor(42, 22, 10),
+            parent=self,
+        )
+        self.title_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+
+        self.close_btn = QPushButton("X", self)
+        self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.setToolTip("Close settings")
+        self.close_btn.clicked.connect(self.close_panel)
+
+        header.addWidget(self.title_label, 1)
+        header.addWidget(self.close_btn, 0, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.mic_combo = _PixelComboBox(self)
+        self.mic_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mic_combo.currentIndexChanged.connect(self._on_combo_index_changed)
+
+        self.status_label = _ShadowedPixelLabel(
+            "Active: System Default",
+            text_color=QColor(255, 241, 206),
+            shadow_color=QColor(42, 22, 10),
+            parent=self,
+        )
+        self.status_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+
+        self._root_layout.addStretch(1)
+        self._root_layout.addLayout(header)
+        self._root_layout.addWidget(self.mic_combo)
+        self._root_layout.addWidget(self.status_label)
+        self._root_layout.addStretch(1)
+
+        self.apply_scale(1.0)
+        self.hide()
+
+    @property
+    def font_family(self) -> str:
+        return self._font_family
+
+    @property
+    def selected_microphone(self) -> Optional[str]:
+        data = self.mic_combo.currentData()
+        return str(data) if isinstance(data, str) and data else None
+
+    def apply_scale(self, window_scale: float) -> None:
+        """Scale the wooden board and Pixelify Sans typography comfortably with Chi-Chi."""
+        eff = max(0.92, min(1.65, float(window_scale)))
+        self._panel_scale = eff
+        w = int(round(SETTINGS_PANEL_BASE_SIZE[0] * eff))
+        h = int(round(SETTINGS_PANEL_BASE_SIZE[1] * eff))
+        self.setFixedSize(w, h)
+        self._update_interior_margins()
+
+        title_px = max(13, int(round(15 * eff)))
+        body_px = max(11, int(round(12 * eff)))
+        small_px = max(10, int(round(11 * eff)))
+
+        title_font = QFont(self._font_family)
+        title_font.setPixelSize(title_px)
+        title_font.setWeight(QFont.Weight.Bold)
+        self.title_label.setFont(title_font)
+        self.title_label.setFixedHeight(title_px + 6)
+
+        body_font = QFont(self._font_family)
+        body_font.setPixelSize(body_px)
+        self.mic_combo.setFont(body_font)
+        self.mic_combo.view().setFont(body_font)
+
+        close_font = QFont(self._font_family)
+        close_font.setPixelSize(small_px)
+        close_font.setWeight(QFont.Weight.Bold)
+        self.close_btn.setFont(close_font)
+        btn_side = max(20, int(round(22 * eff)))
+        self.close_btn.setFixedSize(btn_side, btn_side)
+
+        status_font = QFont(self._font_family)
+        status_font.setPixelSize(small_px)
+        self.status_label.setFont(status_font)
+        self.status_label.setFixedHeight(small_px + 6)
+
+        combo_h = max(26, int(round(28 * eff)))
+        self.mic_combo.setFixedHeight(combo_h)
+
+        fam_css = self._font_family.replace('"', "")
+        self.close_btn.setStyleSheet(
+            f"""
+            QPushButton {{
+                background-color: #D95343;
+                color: #FFF8E6;
+                border: 2px solid #2B160A;
+                border-radius: 0px;
+                padding: 0px;
+                font-family: "{fam_css}";
+                font-weight: bold;
+            }}
+            QPushButton:hover {{
+                background-color: #EC6A59;
+            }}
+            QPushButton:pressed {{
+                background-color: #B23D2F;
+            }}
+            """
+        )
+        self.mic_combo.setStyleSheet(
+            f"""
+            QComboBox {{
+                background-color: #FFF7E2;
+                color: #2B160A;
+                border: 2px solid #2B160A;
+                border-radius: 0px;
+                padding: 2px 6px;
+                font-family: "{fam_css}";
+            }}
+            QComboBox:hover {{
+                border: 2px solid #2B160A;
+                background-color: #FFFDF4;
+            }}
+            QComboBox::drop-down {{
+                subcontrol-origin: padding;
+                subcontrol-position: top right;
+                width: 22px;
+                border-left: 2px solid #2B160A;
+                background-color: #E7AF4B;
+            }}
+            QComboBox QAbstractItemView {{
+                background-color: #FFF7E2;
+                color: #2B160A;
+                border: 2px solid #2B160A;
+                selection-background-color: #E7AF4B;
+                selection-color: #2B160A;
+                outline: 0px;
+                padding: 2px;
+                font-family: "{fam_css}";
+            }}
+            """
+        )
+        self._refresh_status_text()
+
+    def _update_interior_margins(self) -> None:
+        # Clear all 4 corner nails on the wooden board cleanly
+        w, h = self.width(), self.height()
+        pad_x = max(18, int(round(w * 0.095)))
+        pad_y = max(16, int(round(h * 0.135)))
+        self._root_layout.setContentsMargins(pad_x, pad_y, pad_x, pad_y)
+
+    def populate_microphones(
+        self,
+        options: List[MicrophoneOption],
+        current_device: Optional[str],
+    ) -> None:
+        """Populate microphone dropdown while preserving or matching `current_device`."""
+        self._updating_items = True
+        try:
+            self.mic_combo.clear()
+            selected_idx = 0
+            target_low = (
+                current_device.strip().lower()
+                if isinstance(current_device, str) and current_device.strip()
+                else ""
+            )
+
+            fm = QFontMetrics(self.mic_combo.font())
+            widest_px = self.width()
+
+            for i, opt in enumerate(options):
+                data_val = None if opt.index is None else opt.name
+                self.mic_combo.addItem(opt.name, userData=data_val)
+                tip = f"{opt.name} ({opt.hostapi})" if opt.hostapi else opt.name
+                self.mic_combo.setItemData(i, tip, Qt.ItemDataRole.ToolTipRole)
+                widest_px = max(widest_px, fm.horizontalAdvance(opt.name) + 42)
+                if target_low and opt.index is not None:
+                    opt_low = opt.name.lower()
+                    if opt_low == target_low or target_low in opt_low or opt_low.startswith(target_low):
+                        selected_idx = i
+
+            if target_low and selected_idx == 0 and current_device:
+                label = f"{current_device} (disconnected)"
+                self.mic_combo.addItem(label, userData=current_device)
+                selected_idx = self.mic_combo.count() - 1
+                widest_px = max(widest_px, fm.horizontalAdvance(label) + 42)
+
+            self.mic_combo.view().setMinimumWidth(min(440, widest_px))
+            self.mic_combo.setCurrentIndex(selected_idx)
+        finally:
+            self._updating_items = False
+        self._refresh_status_text()
+
+    def position_beside_buttons(
+        self,
+        buttons_global_rect: QRect,
+        window_scale: float = 1.0,
+    ) -> None:
+        """
+        Place the wooden board to the right side of the Setting and Resize buttons while
+        clamping inside monitor bounds and keeping it stacked above the Tamagotchi shell.
+        """
+        w, h = self.width(), self.height()
+        screen = QGuiApplication.screenAt(buttons_global_rect.center()) or QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen is not None else QRect(-4000, -4000, 8000, 8000)
+
+        gap = max(6, int(round(8 * window_scale)))
+        target_x = buttons_global_rect.right() + gap
+        target_x = max(avail.left() + 6, min(avail.right() - w - 6, target_x))
+
+        # Align board bottom cleanly alongside the resize button / bottom rim of the shell
+        target_y = buttons_global_rect.bottom() - h + int(round(8 * window_scale))
+        target_y = max(avail.top() + 6, min(avail.bottom() - h - 6, target_y))
+
+        self.move(QPoint(target_x, target_y))
+        if self.isVisible():
+            self.raise_()
+
+    def _install_outside_click_filter(self) -> None:
+        if not self._filter_installed:
+            app = QApplication.instance()
+            if app is not None:
+                app.installEventFilter(self)
+                self._filter_installed = True
+
+    def _remove_outside_click_filter(self) -> None:
+        if self._filter_installed:
+            app = QApplication.instance()
+            if app is not None:
+                app.removeEventFilter(self)
+            self._filter_installed = False
+
+    def open_beside_buttons(
+        self,
+        buttons_global_rect: QRect,
+        options: List[MicrophoneOption],
+        current_device: Optional[str],
+        window_scale: float = 1.0,
+    ) -> None:
+        self._was_activated = False
+        self.apply_scale(window_scale)
+        self.populate_microphones(options, current_device)
+        self.position_beside_buttons(buttons_global_rect, window_scale)
+        self._install_outside_click_filter()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def close_panel(self) -> None:
+        self._remove_outside_click_filter()
+        self._was_activated = False
+        if self.isVisible():
+            self.hide()
+            self.panel_closed.emit()
+
+    def hideEvent(self, event: QHideEvent) -> None:
+        self._remove_outside_click_filter()
+        super().hideEvent(event)
+
+    def _is_global_point_inside_panel_or_popup(self, global_pt: QPoint) -> bool:
+        if self.frameGeometry().contains(global_pt):
+            return True
+        popup_view = self.mic_combo.view()
+        if popup_view is not None and popup_view.isVisible():
+            popup_win = popup_view.window()
+            if popup_win is not None and popup_win.frameGeometry().contains(global_pt):
+                return True
+        active_popup = QApplication.activePopupWidget()
+        if active_popup is not None and active_popup.frameGeometry().contains(global_pt):
+            return True
+        return False
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if (
+            self.isVisible()
+            and event.type() == QEvent.Type.MouseButtonPress
+            and isinstance(event, QMouseEvent)
+        ):
+            global_pt = event.globalPosition().toPoint()
+            if not self._is_global_point_inside_panel_or_popup(global_pt):
+                self.last_outside_close_monotonic = time.monotonic()
+                self.last_outside_close_pos = global_pt
+                self.close_panel()
+        return super().eventFilter(watched, event)
+
+    def event(self, event: QEvent) -> bool:
+        etype = event.type()
+        if etype == QEvent.Type.WindowActivate:
+            self._was_activated = True
+        elif etype == QEvent.Type.WindowDeactivate and self._was_activated and self.isVisible():
+            QTimer.singleShot(0, self._check_deactivated_outside)
+        return super().event(event)
+
+    def _check_deactivated_outside(self) -> None:
+        if not self.isVisible() or not self._was_activated:
+            return
+        popup_view = self.mic_combo.view()
+        if popup_view is not None and popup_view.isVisible():
+            return
+        if QApplication.activePopupWidget() is not None:
+            return
+        if QApplication.activeWindow() is self:
+            return
+        self.last_outside_close_monotonic = time.monotonic()
+        self.close_panel()
+
+    def _on_combo_index_changed(self, index: int) -> None:
+        if self._updating_items or index < 0:
+            return
+        chosen = self.selected_microphone
+        self._refresh_status_text()
+        self.microphone_selected.emit(chosen)
+
+    def _refresh_status_text(self) -> None:
+        label = self.mic_combo.currentText() or "System Default"
+        prefix = "Active: "
+        avail_w = max(80, self.width() - int(round(self.width() * 0.21)))
+        fm = QFontMetrics(self.status_label.font())
+        elided = fm.elidedText(prefix + label, Qt.TextElideMode.ElideRight, avail_w)
+        self.status_label.setText(elided)
+        self.mic_combo.setToolTip(label)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.close_panel()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        _prepare_crisp_painter(painter)
+        painter.drawImage(self.rect(), self._board_image)
         painter.end()

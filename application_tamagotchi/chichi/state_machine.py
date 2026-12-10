@@ -27,6 +27,7 @@ class PetStateMachine(QObject):
     state_changed = pyqtSignal(str)
     listening_changed = pyqtSignal(bool)
     microphone_error = pyqtSignal(str)
+    microphone_changed = pyqtSignal(object)
     _worker_emotion_signal = pyqtSignal(str)
 
     def __init__(
@@ -120,6 +121,34 @@ class PetStateMachine(QObject):
             self._silence_timer.stop()
         else:
             self._silence_timer.start()
+
+    def set_microphone(self, device_name: Optional[str]) -> bool:
+        """
+        Select and persist a new microphone input device.
+        If voice listening is currently active, seamlessly hot-swaps the live audio stream.
+        """
+        cleaned = device_name.strip() if isinstance(device_name, str) else None
+        if not cleaned or cleaned.lower() == "system default":
+            cleaned = None
+
+        self._config.save_input_device(cleaned)
+        self._predictor.set_input_device(cleaned)
+        self.microphone_changed.emit(cleaned)
+        logger.info("Selected microphone: %s", cleaned or "System Default")
+
+        if self._is_listening:
+            self._predictor.stop_listening()
+            try:
+                self._predictor.start_listening(self._on_worker_emotion)
+            except Exception as exc:
+                logger.error("Could not switch to microphone %r: %s", cleaned, exc)
+                self._is_listening = False
+                self._silence_timer.stop()
+                self.listening_changed.emit(False)
+                self.microphone_error.emit(str(exc))
+                self._transition_to(STATE_IDLE)
+                return False
+        return True
 
     def shutdown(self) -> None:
         """Cleanly halt timers and background audio worker before application exit."""

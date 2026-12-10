@@ -33,6 +33,7 @@ from chichi.predictor import (
     AudioCaptureThread,
     EmotionPredictor,
     MicrophoneAccessError,
+    MicrophoneOption,
     MockEmotionPredictor,
     OnnxEmotionPredictor,
 )
@@ -567,3 +568,105 @@ def test_onnx_predictor_drives_tamagotchi_window_end_to_end(qapp: QApplication) 
         worker.request_stop()
         worker.wait(2000)
         window.request_clean_exit()
+
+
+def test_setting_button_above_resize_opens_pixelify_mic_panel_and_switches_device(
+    qapp: QApplication,
+    tmp_path: Path,
+) -> None:
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text('{"dev_mode": true, "show_splash": false}\n', encoding="utf-8")
+    cfg = AppConfig.load(cfg_file)
+
+    predictor = ControlledPredictor()
+    window = create_app_window(PROJECT_ROOT, predictor=predictor, config_override=cfg)
+    window.move(40, 80)
+    window.show()
+    QTest.qWait(20)
+
+    # 1. Setting button sits directly above resize button and both start hidden until hovered
+    assert window.setting_button.isVisible() is False
+    assert window.resize_button.isVisible() is False
+    assert window.setting_button.geometry().x() == window.resize_button.geometry().x()
+    assert window.setting_button.geometry().bottom() <= window.resize_button.geometry().top()
+
+    # 2. Hovering Chi-Chi reveals both setting and resize buttons smoothly
+    _send_mouse(
+        window,
+        QEvent.Type.MouseMove,
+        QPointF(180.0, 200.0),
+        QPointF(window.mapToGlobal(QPoint(180, 200))),
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+    )
+    QTest.qWait(150)
+    assert window.setting_button.isVisible() is True
+    assert window.resize_button.isVisible() is True
+
+    # 3. Clicking the setting button plays tactile press and opens the wooden-board panel ABOVE the shell
+    btn_center = QPointF(window.setting_button.width() / 2.0, window.setting_button.height() / 2.0)
+    btn_global = QPointF(
+        window.setting_button.mapToGlobal(
+            QPoint(window.setting_button.width() // 2, window.setting_button.height() // 2)
+        )
+    )
+    _send_mouse(window.setting_button, QEvent.Type.MouseButtonPress, btn_center, btn_global)
+    assert window.setting_button.is_pressed is True
+    _send_mouse(
+        window.setting_button,
+        QEvent.Type.MouseButtonRelease,
+        btn_center,
+        btn_global,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.NoButton,
+    )
+    assert window.setting_button.is_pressed is False
+    assert window.settings_panel.isVisible() is True
+    buttons_right = window.setting_button.mapToGlobal(QPoint(window.setting_button.width(), 0)).x()
+    assert window.settings_panel.x() >= buttons_right
+    assert window.settings_panel.font_family == "Pixelify Sans"
+    assert window.settings_panel.title_label.font().family() == "Pixelify Sans"
+    assert window.settings_panel.mic_combo.font().family() == "Pixelify Sans"
+
+    # 4. Populate microphones while listening -> selecting a mic persists and hot-swaps live stream
+    sm: PetStateMachine = window._retained_state_machine  # type: ignore[attr-defined]
+    sm.start_listening()
+    assert sm.is_listening is True
+    assert predictor.started_count == 1
+
+    fake_mics = [
+        MicrophoneOption(index=None, name="System Default"),
+        MicrophoneOption(index=12, name="Microphone Array (Realtek(R) Audio)", hostapi="Windows DirectSound"),
+        MicrophoneOption(index=14, name="USB Headset Mic", hostapi="Windows DirectSound"),
+    ]
+    window.settings_panel.populate_microphones(fake_mics, current_device=None)
+    window.settings_panel.mic_combo.setCurrentIndex(2)
+
+    assert cfg.input_device == "USB Headset Mic"
+    assert predictor.input_device == "USB Headset Mic"
+    assert sm.is_listening is True
+    assert predictor.stopped_count == 1
+    assert predictor.started_count == 2
+    assert '"input_device": "USB Headset Mic"' in cfg_file.read_text(encoding="utf-8")
+
+    # 5. Pressing the [X] button closes the panel
+    window.settings_panel.close_btn.click()
+    assert window.settings_panel.isVisible() is False
+
+    # 6. Re-open and click outside the panel (on the Tamagotchi shell) -> panel closes immediately
+    window.toggle_settings_panel()
+    assert window.settings_panel.isVisible() is True
+    outside_local = QPointF(180.0, 200.0)
+    outside_global = QPointF(window.mapToGlobal(QPoint(180, 200)))
+    _send_mouse(window, QEvent.Type.MouseButtonPress, outside_local, outside_global)
+    _send_mouse(
+        window,
+        QEvent.Type.MouseButtonRelease,
+        outside_local,
+        outside_global,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.NoButton,
+    )
+    assert window.settings_panel.isVisible() is False
+
+    window.request_clean_exit()

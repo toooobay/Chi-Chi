@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections import deque
+from dataclasses import dataclass
 import json
 import logging
 from pathlib import Path
@@ -11,7 +12,7 @@ import queue
 import random
 import threading
 import time
-from typing import Callable, Deque, Dict, Optional, Sequence, Tuple
+from typing import Callable, Deque, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from PyQt6.QtCore import QThread
@@ -33,6 +34,115 @@ logger = logging.getLogger(__name__)
 
 class MicrophoneAccessError(RuntimeError):
     """Raised when the microphone cannot be accessed (e.g., OS permission denied)."""
+
+
+@dataclass(frozen=True)
+class MicrophoneOption:
+    """Clean, deduplicated input audio device entry for the settings selector."""
+
+    index: Optional[int]
+    name: str
+    hostapi: str = ""
+
+
+_MAPPER_DEVICE_NAMES: Tuple[str, ...] = (
+    "microsoft sound mapper",
+    "primary sound capture driver",
+    "default",
+    "sysdefault",
+)
+
+
+def _hostapi_priority(api_name: str) -> int:
+    low = api_name.lower()
+    if "directsound" in low:
+        return 0
+    if "core audio" in low:
+        return 1
+    if "wasapi" in low:
+        return 2
+    if "pipewire" in low or "pulse" in low or "alsa" in low:
+        return 3
+    if "mme" in low:
+        return 4
+    return 5
+
+
+def list_input_microphones() -> List[MicrophoneOption]:
+    """
+    Return 'System Default' followed by deduplicated physical input microphones.
+    Prefers full untruncated device names (DirectSound / WASAPI / CoreAudio) over 31-char MME truncations.
+    """
+    options: List[MicrophoneOption] = [MicrophoneOption(index=None, name="System Default", hostapi="")]
+    try:
+        import sounddevice as sd
+
+        raw_devices = list(sd.query_devices())
+        raw_apis = list(sd.query_hostapis())
+    except Exception as exc:
+        logger.warning("Could not query input microphones: %s", exc)
+        return options
+
+    candidates: List[Tuple[int, int, str, str]] = []
+    for idx, dev in enumerate(raw_devices):
+        if int(dev.get("max_input_channels", 0)) <= 0:
+            continue
+        name = str(dev.get("name", "")).strip()
+        if not name:
+            continue
+        low_name = name.lower()
+        if any(low_name == m or low_name.startswith(m + " -") for m in _MAPPER_DEVICE_NAMES):
+            continue
+        api_idx = int(dev.get("hostapi", 0))
+        api_name = (
+            str(raw_apis[api_idx].get("name", ""))
+            if 0 <= api_idx < len(raw_apis)
+            else ""
+        )
+        candidates.append((_hostapi_priority(api_name), idx, name, api_name))
+
+    # Sort by preferred host API first so full untruncated names win deduplication over MME 31-char names
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    chosen: List[MicrophoneOption] = []
+    for _prio, idx, name, api_name in candidates:
+        low = name.lower()
+        # Skip if exact name or MME 31-char prefix of an already added full device name exists
+        duplicate = False
+        for existing in chosen:
+            ex_low = existing.name.lower()
+            if low == ex_low or (len(low) >= 28 and ex_low.startswith(low)):
+                duplicate = True
+                break
+        if not duplicate:
+            chosen.append(MicrophoneOption(index=idx, name=name, hostapi=api_name))
+
+    options.extend(chosen)
+    return options
+
+
+def resolve_input_device(device_spec: Optional[str | int]) -> Optional[int]:
+    """Resolve a stored microphone name (or integer index) to a PortAudio device index."""
+    if device_spec is None:
+        return None
+    if isinstance(device_spec, int):
+        return device_spec
+    cleaned = str(device_spec).strip()
+    if not cleaned or cleaned.lower() == "system default":
+        return None
+    if cleaned.isdigit():
+        return int(cleaned)
+
+    low = cleaned.lower()
+    mics = list_input_microphones()
+    for opt in mics:
+        if opt.index is not None and opt.name.lower() == low:
+            return opt.index
+    for opt in mics:
+        if opt.index is not None and (low in opt.name.lower() or opt.name.lower().startswith(low)):
+            return opt.index
+
+    logger.warning("Configured microphone %r not found; falling back to System Default.", cleaned)
+    return None
 
 
 def _resample_linear(audio: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
@@ -210,13 +320,19 @@ class EmotionPredictor(ABC):
         sample_rate: int = 16000,
         chunk_duration_seconds: float = 0.5,
         allow_synthetic_fallback: bool = False,
+        input_device: Optional[str | int] = None,
     ) -> None:
         self.sample_rate = sample_rate
         self.chunk_duration_seconds = chunk_duration_seconds
         self.allow_synthetic_fallback = allow_synthetic_fallback
+        self.input_device: Optional[str | int] = input_device
         self._worker: Optional[AudioCaptureThread] = None
         self._listening = False
         self._lock = threading.Lock()
+
+    def set_input_device(self, input_device: Optional[str | int]) -> None:
+        """Set preferred microphone device (name, index, or None for System Default)."""
+        self.input_device = input_device
 
     @property
     def is_listening(self) -> bool:
@@ -244,6 +360,14 @@ class EmotionPredictor(ABC):
                 import sounddevice as sd
 
                 stream_rate = self.sample_rate
+                device_idx = (
+                    resolve_input_device(self.input_device)
+                    if self.input_device is not None
+                    else None
+                )
+                device_kwargs: Dict[str, object] = (
+                    {"device": device_idx} if device_idx is not None else {}
+                )
 
                 def _audio_callback(indata: np.ndarray, frames: int, time_info: object, status: object) -> None:
                     worker = worker_ref[0]
@@ -260,11 +384,12 @@ class EmotionPredictor(ABC):
                         dtype="float32",
                         blocksize=chunk_frames,
                         callback=_audio_callback,
+                        **device_kwargs,
                     )
                 except Exception as rate_exc:
                     if _is_permission_error(rate_exc) or not hasattr(sd, "query_devices"):
                         raise
-                    dev_info = sd.query_devices(None, "input")
+                    dev_info = sd.query_devices(device_idx, "input")
                     native_rate = int(round(float(dev_info["default_samplerate"])))
                     if native_rate <= 0 or native_rate == self.sample_rate:
                         raise
@@ -276,6 +401,7 @@ class EmotionPredictor(ABC):
                         dtype="float32",
                         blocksize=native_frames,
                         callback=_audio_callback,
+                        **device_kwargs,
                     )
                     logger.info(
                         "Microphone opened at native %d Hz (resampling live to %d Hz).",

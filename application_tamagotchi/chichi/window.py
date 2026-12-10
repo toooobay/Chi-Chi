@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Optional
 
-from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QTimer, QVariantAnimation, Qt
-from PyQt6.QtGui import QCloseEvent, QEnterEvent, QGuiApplication, QKeyEvent, QMouseEvent
+from PyQt6.QtCore import QEasingCurve, QEvent, QObject, QPoint, QRect, QTimer, QVariantAnimation, Qt
+from PyQt6.QtGui import QCloseEvent, QEnterEvent, QGuiApplication, QKeyEvent, QMouseEvent, QMoveEvent
 from PyQt6.QtWidgets import QApplication, QWidget
 
 from chichi.asset_loader import AssetBundle, scale_rect
@@ -25,13 +26,18 @@ from chichi.constants import (
     RESIZE_BUTTON_HIT_RADIUS,
     RESIZE_BUTTON_RECT,
     RESIZE_SCALE_PRESETS,
+    SETTING_BUTTON_HIT_RADIUS,
+    SETTING_BUTTON_RECT,
     STATE_IDLE,
 )
+from chichi.predictor import list_input_microphones
 from chichi.state_machine import PetStateMachine
 from chichi.widgets import (
     AnimatedSpriteWidget,
     CrossFadePixmapWidget,
+    HoverActionButton,
     HoverResizeButton,
+    MicSettingsPanel,
     TactilePixelButton,
 )
 
@@ -149,7 +155,16 @@ class TamagotchiWindow(QWidget):
         )
         self.close_button.raise_()
 
-        # Layer 6: Bottom-Right Hover-Only Resize Button (hidden until pet is hovered)
+        # Layer 6: Bottom-Right Hover-Only Setting Button (directly above Resize)
+        self.setting_button = HoverActionButton(
+            sprites=self._assets.setting_button,
+            hit_radius=SETTING_BUTTON_HIT_RADIUS * scale,
+            tooltip="Microphone Settings",
+            parent=self,
+        )
+        self.setting_button.raise_()
+
+        # Layer 7: Bottom-Right Hover-Only Resize Button (hidden until pet is hovered)
         self.resize_button = HoverResizeButton(
             sprites=self._assets.resize_button,
             hit_radius=RESIZE_BUTTON_HIT_RADIUS * scale,
@@ -157,8 +172,20 @@ class TamagotchiWindow(QWidget):
         )
         self.resize_button.raise_()
 
+        # Wooden-board Microphone Settings Panel (always above Tamagotchi shell, Pixelify Sans)
+        self.settings_panel = MicSettingsPanel(
+            board_image=self._assets.wooden_board_image,
+            font_family=self._assets.pixel_font_family,
+            parent=self,
+        )
+
         # Track hover seamlessly across child interactive buttons as well
-        for child_btn in (self.mic_button, self.close_button, self.resize_button):
+        for child_btn in (
+            self.mic_button,
+            self.close_button,
+            self.setting_button,
+            self.resize_button,
+        ):
             child_btn.installEventFilter(self)
 
     def _apply_scale_layout(self, scale: float) -> None:
@@ -176,8 +203,14 @@ class TamagotchiWindow(QWidget):
         self.close_button.setGeometry(scale_rect(CLOSE_BUTTON_RECT, scale))
         self.close_button.set_hit_radius(CLOSE_BUTTON_HIT_RADIUS * scale)
 
+        self.setting_button.setGeometry(scale_rect(SETTING_BUTTON_RECT, scale))
+        self.setting_button.set_hit_radius(SETTING_BUTTON_HIT_RADIUS * scale)
+
         self.resize_button.setGeometry(scale_rect(RESIZE_BUTTON_RECT, scale))
         self.resize_button.set_hit_radius(RESIZE_BUTTON_HIT_RADIUS * scale)
+        if self.settings_panel.isVisible():
+            self.settings_panel.apply_scale(scale)
+            self._reposition_settings_panel()
         self.update()
 
     def set_window_scale(self, new_scale: float, keep_center: bool = False) -> None:
@@ -209,6 +242,10 @@ class TamagotchiWindow(QWidget):
     def _connect_signals(self) -> None:
         self.mic_button.clicked.connect(self._on_mic_button_clicked)
         self.close_button.clicked.connect(self.request_clean_exit)
+        self.setting_button.clicked.connect(self.toggle_settings_panel)
+
+        self.settings_panel.microphone_selected.connect(self._on_microphone_selected)
+        self.settings_panel.panel_closed.connect(self._on_settings_panel_closed)
 
         self.resize_button.scale_drag_started.connect(self._on_resize_drag_started)
         self.resize_button.scale_dragged.connect(self._on_resize_dragged)
@@ -251,6 +288,52 @@ class TamagotchiWindow(QWidget):
     def _on_mic_button_clicked(self) -> None:
         self._state_machine.toggle_listening()
 
+    def _setting_button_global_rect(self) -> QRect:
+        top_left = self.setting_button.mapToGlobal(QPoint(0, 0))
+        return QRect(top_left, self.setting_button.size())
+
+    def _side_buttons_global_rect(self) -> QRect:
+        setting_rect = self._setting_button_global_rect()
+        resize_rect = QRect(self.resize_button.mapToGlobal(QPoint(0, 0)), self.resize_button.size())
+        return setting_rect.united(resize_rect)
+
+    def _reposition_settings_panel(self) -> None:
+        if self.settings_panel.isVisible():
+            self.settings_panel.position_beside_buttons(
+                self._side_buttons_global_rect(),
+                window_scale=self._current_scale,
+            )
+
+    def toggle_settings_panel(self) -> None:
+        """Open or close the wooden-board Pixelify Sans microphone settings panel."""
+        if self.settings_panel.isVisible():
+            self.settings_panel.close_panel()
+            return
+        # If outside-click dismissal already closed the panel on mouse-press over the setting button,
+        # skip re-opening on the matching mouse-release click.
+        if (time.monotonic() - self.settings_panel.last_outside_close_monotonic) < 0.30:
+            if (
+                self._setting_button_global_rect()
+                .adjusted(-6, -6, 6, 6)
+                .contains(self.settings_panel.last_outside_close_pos)
+            ):
+                return
+        self._reveal_resize_button()
+        mics = list_input_microphones()
+        self.settings_panel.open_beside_buttons(
+            buttons_global_rect=self._side_buttons_global_rect(),
+            options=mics,
+            current_device=self._config.input_device,
+            window_scale=self._current_scale,
+        )
+
+    def _on_microphone_selected(self, device_name: Optional[str]) -> None:
+        self._state_machine.set_microphone(device_name)
+
+    def _on_settings_panel_closed(self) -> None:
+        if not self.underMouse():
+            self._schedule_hide_resize_button()
+
     def _on_resize_drag_started(self) -> None:
         self._hover_hide_timer.stop()
         self.resize_button.set_drag_start_scale(self._current_scale)
@@ -292,28 +375,41 @@ class TamagotchiWindow(QWidget):
         return self.pet_layer.geometry().contains(local_pos)
 
     def _is_hovering_pet_area(self, local_pos: QPoint) -> bool:
-        """True when cursor is over the pet silhouette or over the revealed resize button."""
+        """True when cursor is over the pet silhouette or over the revealed hover buttons."""
         if self._is_opaque_shell_pixel(local_pos):
+            return True
+        if self.setting_button.is_revealed and self.setting_button.geometry().contains(local_pos):
             return True
         if self.resize_button.is_revealed and self.resize_button.geometry().contains(local_pos):
             return True
+        if self.resize_button.is_revealed or self.setting_button.is_revealed:
+            corridor = scale_rect((238, 258, 74, 84), self._current_scale)
+            if corridor.contains(local_pos):
+                return True
         return False
 
     def _reveal_resize_button(self) -> None:
         self._hover_hide_timer.stop()
+        self.setting_button.show_on_hover()
         self.resize_button.show_on_hover()
 
     def _schedule_hide_resize_button(self) -> None:
-        if self.resize_button.is_dragging:
+        if self.resize_button.is_dragging or self.settings_panel.isVisible():
             return
         self._hover_hide_timer.start()
 
     def _on_hover_hide_timeout(self) -> None:
-        if not self.resize_button.is_dragging:
+        if not self.resize_button.is_dragging and not self.settings_panel.isVisible():
+            self.setting_button.hide_after_leave()
             self.resize_button.hide_after_leave()
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        if watched in (self.mic_button, self.close_button, self.resize_button):
+        if watched in (
+            self.mic_button,
+            self.close_button,
+            self.setting_button,
+            self.resize_button,
+        ):
             if event.type() in (QEvent.Type.Enter, QEvent.Type.MouseMove):
                 self._reveal_resize_button()
         return super().eventFilter(watched, event)
@@ -378,6 +474,10 @@ class TamagotchiWindow(QWidget):
                 return
         super().keyPressEvent(event)
 
+    def moveEvent(self, event: QMoveEvent) -> None:
+        self._reposition_settings_panel()
+        super().moveEvent(event)
+
     def request_clean_exit(self) -> None:
         """Stop audio capture, halt animation timers, and exit the Qt application cleanly."""
         if self._is_shutting_down:
@@ -386,10 +486,12 @@ class TamagotchiWindow(QWidget):
         logger.info("Shutting down Chi-Chi Emotion Pet...")
         self._hover_hide_timer.stop()
         self._entrance_anim.stop()
+        self.settings_panel.close()
         self._state_machine.shutdown()
         self.shell_layer.stop()
         self.pet_layer.stop()
         self.indicator_layer.stop()
+        self.setting_button.stop()
         self.resize_button.stop()
         self.close()
         app = QApplication.instance()
@@ -401,9 +503,11 @@ class TamagotchiWindow(QWidget):
             self._is_shutting_down = True
             self._hover_hide_timer.stop()
             self._entrance_anim.stop()
+            self.settings_panel.close()
             self._state_machine.shutdown()
             self.shell_layer.stop()
             self.pet_layer.stop()
             self.indicator_layer.stop()
+            self.setting_button.stop()
             self.resize_button.stop()
         event.accept()
