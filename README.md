@@ -18,20 +18,25 @@ main process (FastAPI) ─► WebSocket JSON ─► browser / Electron pet UI �
 
 ## Repository layout
 
-The project is split into two self-contained folders (each with its own `requirements.txt`, `tests/`, and no cross-imports):
+The project is split into self-contained folders (each with its own `requirements.txt`, `tests/`, and no cross-imports):
 
 | Folder | What's in it |
 |---|---|
-| `application/` | **Live app:** `backend/` (FastAPI server, capture, workers, mood rules, reports), `frontend/` (pet UI), `desktop/` (optional Electron floating window), `models/` (`emotion_int8.onnx` + `emotion_meta.json`), `scripts/`, `config.example.json`, `requirements.txt`, `tests/` |
+| `application/` | **Live web / Electron app:** `backend/` (FastAPI server, capture, workers, mood rules, reports), `frontend/` (pet UI), `desktop/` (optional Electron floating window), `models/` (`emotion_int8.onnx` + `emotion_meta.json`), `scripts/`, `config.example.json`, `requirements.txt`, `tests/` |
+| `application_tamagotchi/` | **PyQt6 Tamagotchi desktop app:** frameless always-on-top pixel-art desktop pet (`main.py`, `chichi/`, `assets/`, `config.json`, `requirements.txt`, `tests/`) |
 | `model_training/` | **Training & evaluation:** `training/` (dataset prep for CREMA-D/RAVDESS, feature caching, baseline, WavLM head training, ONNX export), `experiments/` (LibriSpeech/AMI ASR evaluation, session latency analysis, summary tables), `results/`, `requirements.txt`, `tests/` |
 
 ## Common commands
 
 ```powershell
-# Run the live app (from application/)
+# Run the live web app (from application/)
 cd application
 python -m backend.main                       # opens at http://127.0.0.1:8000
 python -m pytest -q tests
+
+# Run the PyQt6 Tamagotchi desktop app (from application_tamagotchi/)
+cd application_tamagotchi
+.\run.bat                                    # or: python main.py
 
 # Run training / experiments (from model_training/)
 cd model_training

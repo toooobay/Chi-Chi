@@ -8,7 +8,7 @@ checkpoints/
 sessions/
 **/results/**/*_utts.csv
 **/desktop/node_modules/
-config.json
+application/config.json
 .ipynb_checkpoints/
 .pytest_cache/
 docs/

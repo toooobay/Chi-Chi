@@ -1,0 +1,175 @@
+"""Entry point for the Chi-Chi Tamagotchi Emotion Pet desktop application."""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import logging
+from pathlib import Path
+import signal
+import sys
+from typing import Optional, Sequence
+
+from PyQt6.QtCore import QTimer, Qt
+from PyQt6.QtWidgets import QApplication
+
+from chichi.asset_loader import AssetLoader
+from chichi.config import AppConfig
+from chichi.predictor import EmotionPredictor, MockEmotionPredictor
+from chichi.splash import SplashScreenWindow
+from chichi.state_machine import PetStateMachine
+from chichi.window import TamagotchiWindow
+
+
+def configure_logging(verbose: bool = False) -> None:
+    level = logging.DEBUG if verbose else logging.INFO
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+
+def _configure_windows_app_id() -> None:
+    """Assign an explicit Windows AppUserModelID so the taskbar uses logo.png instead of Python's icon."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "ChiChi.TamagotchiEmotionPet.1"
+        )
+    except Exception:
+        pass
+
+
+def create_app_window(
+    project_root: Optional[Path] = None,
+    predictor: Optional[EmotionPredictor] = None,
+    config_override: Optional[AppConfig] = None,
+) -> TamagotchiWindow:
+    """Assemble configuration, assets, EmotionPredictor, state machine, and main window."""
+    root = project_root or Path(__file__).resolve().parent
+    config = config_override or AppConfig.load(root / "config.json")
+
+    assets = AssetLoader(
+        assets_dir=root / "assets",
+        scale=config.window_scale,
+    ).load_all()
+
+    active_predictor = predictor or MockEmotionPredictor(
+        sample_rate=config.sample_rate,
+        chunk_duration_seconds=config.chunk_duration_seconds,
+        dev_mode=config.dev_mode,
+        auto_trigger_seconds=config.mock_auto_trigger_seconds,
+        speech_rms_threshold=config.speech_rms_threshold,
+    )
+
+    state_machine = PetStateMachine(config=config, predictor=active_predictor)
+    window = TamagotchiWindow(
+        config=config,
+        assets=assets,
+        state_machine=state_machine,
+    )
+    # Attach references so state_machine and asset bundle aren't garbage-collected independently
+    window._retained_state_machine = state_machine  # type: ignore[attr-defined]
+    window._retained_predictor = active_predictor  # type: ignore[attr-defined]
+    window._retained_assets = assets  # type: ignore[attr-defined]
+    return window
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Chi-Chi Tamagotchi Emotion Pet")
+    parser.add_argument(
+        "--config",
+        type=Path,
+        default=None,
+        help="Optional path to a custom config.json file.",
+    )
+    parser.add_argument(
+        "--scale",
+        type=float,
+        default=None,
+        help="Override window_scale from config.json (e.g., 1.0, 1.5, 2.0).",
+    )
+    parser.add_argument(
+        "--no-splash",
+        action="store_true",
+        help="Skip the startup hatching splash animation.",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help="Enable debug logging.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    configure_logging(verbose=args.verbose)
+    _configure_windows_app_id()
+
+    # Ensure crisp HiDPI scaling behavior across Windows & macOS Retina displays
+    QApplication.setHighDpiScaleFactorRoundingPolicy(
+        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+    )
+
+    app = QApplication(sys.argv if argv is None else [sys.argv[0], *argv])
+    app.setApplicationName("Chi-Chi Emotion Pet")
+    app.setQuitOnLastWindowClosed(True)
+
+    root = Path(__file__).resolve().parent
+    config_path = args.config if args.config is not None else (root / "config.json")
+    config = AppConfig.load(config_path)
+    if args.scale is not None:
+        config.window_scale = max(0.25, args.scale)
+
+    window = create_app_window(project_root=root, config_override=config)
+    assets = window._retained_assets  # type: ignore[attr-defined]
+    if not assets.app_icon.isNull():
+        app.setWindowIcon(assets.app_icon)
+
+    splash: Optional[SplashScreenWindow] = None
+    if config.show_splash and not args.no_splash and assets.splash_animation is not None:
+        splash = SplashScreenWindow(
+            animation=assets.splash_animation,
+            app_icon=assets.app_icon,
+            scale=config.window_scale,
+            fade_out_ms=max(120, config.transition_duration_ms),
+        )
+
+        def _handoff_to_pet() -> None:
+            # Show main window BEFORE closing splash so quitOnLastWindowClosed never fires early
+            window.show_with_fade_in(duration_ms=max(120, config.transition_duration_ms))
+            window.activateWindow()
+            if splash is not None:
+                splash.close()
+
+        splash.finished.connect(_handoff_to_pet)
+        splash.start()
+    else:
+        window.show()
+
+    if config.dev_mode:
+        logging.getLogger(__name__).info(
+            "Dev/Test Mode ACTIVE: focus Chi-Chi and press keys 1-7 to test states, "
+            "or M/Space (or click the center button) to toggle microphone listening."
+        )
+
+    def _handle_sigint(*_: object) -> None:
+        if splash is not None and splash.isVisible():
+            splash.stop()
+            splash.close()
+        window.request_clean_exit()
+
+    # Allow clean Ctrl+C termination from terminal
+    sigint_timer = QTimer()
+    sigint_timer.start(250)
+    sigint_timer.timeout.connect(lambda: None)
+    signal.signal(signal.SIGINT, _handle_sigint)
+
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

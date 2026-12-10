@@ -1,0 +1,7 @@
+{
+  "silence_timeout_seconds": 4.0,
+  "transition_duration_ms": 200,
+  "window_scale": 1.0,
+  "dev_mode": true,
+  "show_splash": true
+}
