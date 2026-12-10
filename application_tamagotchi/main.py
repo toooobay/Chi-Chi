@@ -22,12 +22,41 @@ from chichi.transcriber import RealtimeTranscriber
 from chichi.window import TamagotchiWindow
 
 
+def get_resource_root() -> Path:
+    """Directory holding bundled read-only assets/ and models/ (supports PyInstaller builds)."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)  # type: ignore[attr-defined]
+    return Path(__file__).resolve().parent
+
+
+def get_app_dir() -> Path:
+    """Writable directory for config.json (Application Support on macOS .app, exe dir on Windows)."""
+    if getattr(sys, "frozen", False):
+        if sys.platform == "darwin":
+            app_support = Path.home() / "Library" / "Application Support" / "Chi-Chi"
+            app_support.mkdir(parents=True, exist_ok=True)
+            return app_support
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
 def configure_logging(verbose: bool = False) -> None:
     level = logging.DEBUG if verbose else logging.INFO
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler(sys.stderr))
+    elif verbose:
+        try:
+            handlers.append(logging.FileHandler(get_app_dir() / "chichi.log", encoding="utf-8"))
+        except Exception:
+            pass
+    if not handlers:
+        handlers.append(logging.NullHandler())
     logging.basicConfig(
         level=level,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         datefmt="%H:%M:%S",
+        handlers=handlers,
     )
 
 
@@ -44,13 +73,16 @@ def _configure_windows_app_id() -> None:
 
 
 def _resolve_model_paths(root: Path, config: AppConfig) -> tuple[Optional[Path], Optional[Path]]:
-    """Locate emotion_int8.onnx and emotion_meta.json inside application_tamagotchi or sibling folders."""
+    """Locate emotion_int8.onnx and emotion_meta.json inside frozen bundle, app dir, or sibling folders."""
+    app_dir = get_app_dir()
     raw_model = Path(config.model_path)
     model_candidates = (
         [raw_model]
         if raw_model.is_absolute()
         else [
+            app_dir / raw_model,
             root / raw_model,
+            app_dir / "models" / raw_model.name,
             root / "models" / raw_model.name,
             root.parent / "application" / "models" / raw_model.name,
             root.parent / "models" / raw_model.name,
@@ -66,6 +98,7 @@ def _resolve_model_paths(root: Path, config: AppConfig) -> tuple[Optional[Path],
         if raw_meta.is_absolute()
         else [
             resolved_model.parent / raw_meta.name,
+            app_dir / raw_meta,
             root / raw_meta,
             root.parent / "application" / "models" / raw_meta.name,
         ]
@@ -120,12 +153,34 @@ def build_default_predictor(
     )
 
 
-def build_default_transcriber(config: AppConfig) -> Optional[RealtimeTranscriber]:
+def _resolve_whisper_model(root: Path, config: AppConfig) -> str:
+    """Use a bundled offline Whisper model folder when present, else pass the model size/path."""
+    app_dir = get_app_dir()
+    name = config.asr_model
+    raw_path = Path(name)
+    if raw_path.is_dir() and (raw_path / "model.bin").exists():
+        return str(raw_path)
+    for base_dir in (app_dir, root):
+        for candidate in (
+            base_dir / "models" / f"whisper-{name}",
+            base_dir / "models" / name,
+        ):
+            if candidate.is_dir() and (candidate / "model.bin").exists():
+                return str(candidate)
+    return name
+
+
+def build_default_transcriber(
+    config: AppConfig,
+    root: Optional[Path] = None,
+) -> Optional[RealtimeTranscriber]:
     """Build background faster-whisper streaming transcriber when enabled in config."""
     if not config.enable_transcription:
         return None
+    resource_root = root or get_resource_root()
+    resolved_asr = _resolve_whisper_model(resource_root, config)
     return RealtimeTranscriber(
-        model_name=config.asr_model,
+        model_name=resolved_asr,
         language=config.asr_language,
         compute_type=config.asr_compute_type,
         cpu_threads=config.asr_threads,
@@ -142,7 +197,7 @@ def create_app_window(
     transcriber: Optional[RealtimeTranscriber] = None,
 ) -> TamagotchiWindow:
     """Assemble configuration, assets, EmotionPredictor, RealtimeTranscriber, and main window."""
-    root = project_root or Path(__file__).resolve().parent
+    root = project_root or get_resource_root()
     config = config_override or AppConfig.load(root / "config.json")
 
     assets = AssetLoader(
@@ -157,7 +212,7 @@ def create_app_window(
     active_transcriber = (
         transcriber
         if transcriber is not None
-        else (build_default_transcriber(config) if predictor is None else None)
+        else (build_default_transcriber(config, root=root) if predictor is None else None)
     )
 
     state_machine = PetStateMachine(
@@ -213,7 +268,46 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Enable debug logging.",
     )
+    parser.add_argument(
+        "--self-check",
+        action="store_true",
+        help="Verify assets, ONNX emotion model, offline Whisper ASR, and audio stack, then exit.",
+    )
     return parser.parse_args(argv)
+
+
+def _run_self_check(window: TamagotchiWindow) -> int:
+    """Automated verification mode for packaged Chi-Chi.exe builds."""
+    import numpy as np
+    from chichi.predictor import list_input_microphones
+
+    report_lines: list[str] = []
+    assets = window._retained_assets  # type: ignore[attr-defined]
+    predictor = window._retained_predictor  # type: ignore[attr-defined]
+    transcriber = getattr(window, "_retained_transcriber", None)
+
+    assert assets.shell_animation.frame_count >= 6, "shell GIF did not decode"
+    assert assets.pixel_font_family == "Pixelify Sans", f"font={assets.pixel_font_family}"
+    assert isinstance(predictor, OnnxEmotionPredictor), f"predictor={type(predictor).__name__}"
+
+    t = np.linspace(0.0, 0.5, 8000, endpoint=False, dtype=np.float32)
+    sample = (0.2 * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32)
+    mood = predictor.predict_from_audio(sample, 16000)
+    report_lines.append(f"ONNX OK: mood={mood} latency={predictor.last_latency_ms:.1f}ms")
+
+    assert transcriber is not None, "transcriber is None"
+    loaded = transcriber._ensure_model_loaded()
+    assert loaded, f"Whisper failed to load: {transcriber.model_name}"
+    report_lines.append(f"WHISPER OK: model={transcriber.model_name}")
+
+    mics = list_input_microphones()
+    report_lines.append(f"AUDIO OK: devices={len(mics)}")
+    report_lines.append(f"UI OK: font={assets.pixel_font_family} shell_frames={assets.shell_animation.frame_count}")
+
+    out_file = get_app_dir() / "self_check_result.txt"
+    out_file.write_text("\n".join(report_lines) + "\n", encoding="utf-8")
+    window.request_clean_exit()
+    return 0
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -230,8 +324,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     app.setApplicationName("Chi-Chi Emotion Pet")
     app.setQuitOnLastWindowClosed(True)
 
-    root = Path(__file__).resolve().parent
-    config_path = args.config if args.config is not None else (root / "config.json")
+    root = get_resource_root()
+    app_dir = get_app_dir()
+    if args.config is not None:
+        config_path = args.config
+    else:
+        config_path = app_dir / "config.json"
+        if not config_path.exists() and (root / "config.json").exists():
+            try:
+                config_path.write_text((root / "config.json").read_text(encoding="utf-8"), encoding="utf-8")
+            except Exception:
+                config_path = root / "config.json"
     config = AppConfig.load(config_path)
     if args.scale is not None:
         config.window_scale = max(0.25, args.scale)
@@ -243,6 +346,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         config_override=config,
         force_mock=args.mock,
     )
+    if args.self_check:
+        return _run_self_check(window)
     retained_transcriber = getattr(window, "_retained_transcriber", None)
     if retained_transcriber is not None:
         retained_transcriber.warmup_async()

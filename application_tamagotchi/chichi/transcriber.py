@@ -140,10 +140,12 @@ class RealtimeTranscriber:
             if self._model_failed:
                 return False
             try:
+                from pathlib import Path
                 from faster_whisper import WhisperModel
 
                 t0 = time.perf_counter()
-                try:
+                is_local_dir = Path(self.model_name).is_dir()
+                if is_local_dir:
                     model = WhisperModel(
                         self.model_name,
                         device="cpu",
@@ -151,13 +153,22 @@ class RealtimeTranscriber:
                         cpu_threads=self.cpu_threads,
                         local_files_only=True,
                     )
-                except Exception:
-                    model = WhisperModel(
-                        self.model_name,
-                        device="cpu",
-                        compute_type=self.compute_type,
-                        cpu_threads=self.cpu_threads,
-                    )
+                else:
+                    try:
+                        model = WhisperModel(
+                            self.model_name,
+                            device="cpu",
+                            compute_type=self.compute_type,
+                            cpu_threads=self.cpu_threads,
+                            local_files_only=True,
+                        )
+                    except Exception:
+                        model = WhisperModel(
+                            self.model_name,
+                            device="cpu",
+                            compute_type=self.compute_type,
+                            cpu_threads=self.cpu_threads,
+                        )
                 # Warm up CTranslate2 execution buffers
                 segs, _ = model.transcribe(
                     np.zeros(self.sample_rate // 2, dtype=np.float32),

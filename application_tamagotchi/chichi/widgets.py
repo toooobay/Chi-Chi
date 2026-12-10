@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import math
+import sys
 import time
 from typing import List, Optional
 
@@ -1205,6 +1206,8 @@ class TranscriptBubble(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        if sys.platform == "darwin":
+            self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
 
         self._layout = QVBoxLayout(self)
         self._layout.setSpacing(3)
