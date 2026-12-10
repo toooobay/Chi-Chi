@@ -3,5 +3,8 @@
   "transition_duration_ms": 200,
   "window_scale": 1.0,
   "dev_mode": true,
-  "show_splash": true
+  "show_splash": true,
+  "use_onnx_model": true,
+  "model_path": "models/emotion_int8.onnx",
+  "model_meta_path": "models/emotion_meta.json"
 }

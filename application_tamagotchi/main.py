@@ -15,7 +15,7 @@ from PyQt6.QtWidgets import QApplication
 
 from chichi.asset_loader import AssetLoader
 from chichi.config import AppConfig
-from chichi.predictor import EmotionPredictor, MockEmotionPredictor
+from chichi.predictor import EmotionPredictor, MockEmotionPredictor, OnnxEmotionPredictor
 from chichi.splash import SplashScreenWindow
 from chichi.state_machine import PetStateMachine
 from chichi.window import TamagotchiWindow
@@ -42,10 +42,88 @@ def _configure_windows_app_id() -> None:
         pass
 
 
+def _resolve_model_paths(root: Path, config: AppConfig) -> tuple[Optional[Path], Optional[Path]]:
+    """Locate emotion_int8.onnx and emotion_meta.json inside application_tamagotchi or sibling folders."""
+    raw_model = Path(config.model_path)
+    model_candidates = (
+        [raw_model]
+        if raw_model.is_absolute()
+        else [
+            root / raw_model,
+            root / "models" / raw_model.name,
+            root.parent / "application" / "models" / raw_model.name,
+            root.parent / "models" / raw_model.name,
+        ]
+    )
+    resolved_model = next((p for p in model_candidates if p.exists()), None)
+    if resolved_model is None:
+        return None, None
+
+    raw_meta = Path(config.model_meta_path)
+    meta_candidates = (
+        [raw_meta]
+        if raw_meta.is_absolute()
+        else [
+            resolved_model.parent / raw_meta.name,
+            root / raw_meta,
+            root.parent / "application" / "models" / raw_meta.name,
+        ]
+    )
+    resolved_meta = next((p for p in meta_candidates if p.exists()), None)
+    return resolved_model, resolved_meta
+
+
+def build_default_predictor(
+    root: Path,
+    config: AppConfig,
+    force_mock: bool = False,
+) -> EmotionPredictor:
+    """Create OnnxEmotionPredictor when available, falling back cleanly to MockEmotionPredictor."""
+    log = logging.getLogger(__name__)
+    if not force_mock and config.use_onnx_model:
+        model_path, meta_path = _resolve_model_paths(root, config)
+        if model_path is not None:
+            try:
+                return OnnxEmotionPredictor(
+                    model_path=model_path,
+                    meta_path=meta_path,
+                    sample_rate=config.sample_rate,
+                    chunk_duration_seconds=config.chunk_duration_seconds,
+                    window_seconds=config.emotion_window_seconds,
+                    min_speech_seconds=config.min_speech_seconds,
+                    speech_rms_threshold=config.speech_rms_threshold,
+                    ema_alpha=config.ema_alpha,
+                    mood_hold_seconds=config.mood_hold_seconds,
+                    happy_excited_threshold=config.happy_excited_threshold,
+                    loudness_calibration_seconds=config.loudness_calibration_seconds,
+                    onnx_threads=config.onnx_threads,
+                    allow_synthetic_fallback=False,
+                )
+            except Exception as exc:
+                log.warning(
+                    "Failed to initialize ONNX emotion model (%s); falling back to MockEmotionPredictor.",
+                    exc,
+                )
+        else:
+            log.warning(
+                "ONNX model %r not found; falling back to MockEmotionPredictor.",
+                config.model_path,
+            )
+
+    return MockEmotionPredictor(
+        sample_rate=config.sample_rate,
+        chunk_duration_seconds=config.chunk_duration_seconds,
+        dev_mode=config.dev_mode,
+        auto_trigger_seconds=config.mock_auto_trigger_seconds,
+        speech_rms_threshold=config.speech_rms_threshold,
+    )
+
+
 def create_app_window(
     project_root: Optional[Path] = None,
     predictor: Optional[EmotionPredictor] = None,
     config_override: Optional[AppConfig] = None,
+    force_mock: bool = False,
 ) -> TamagotchiWindow:
     """Assemble configuration, assets, EmotionPredictor, state machine, and main window."""
     root = project_root or Path(__file__).resolve().parent
@@ -56,13 +134,7 @@ def create_app_window(
         scale=config.window_scale,
     ).load_all()
 
-    active_predictor = predictor or MockEmotionPredictor(
-        sample_rate=config.sample_rate,
-        chunk_duration_seconds=config.chunk_duration_seconds,
-        dev_mode=config.dev_mode,
-        auto_trigger_seconds=config.mock_auto_trigger_seconds,
-        speech_rms_threshold=config.speech_rms_threshold,
-    )
+    active_predictor = predictor or build_default_predictor(root, config, force_mock=force_mock)
 
     state_machine = PetStateMachine(config=config, predictor=active_predictor)
     window = TamagotchiWindow(
@@ -97,6 +169,17 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="Skip the startup hatching splash animation.",
     )
     parser.add_argument(
+        "--model",
+        type=Path,
+        default=None,
+        help="Optional path to an ONNX emotion model (overrides model_path in config.json).",
+    )
+    parser.add_argument(
+        "--mock",
+        action="store_true",
+        help="Use MockEmotionPredictor instead of the ONNX emotion model.",
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Enable debug logging.",
@@ -123,8 +206,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     config = AppConfig.load(config_path)
     if args.scale is not None:
         config.window_scale = max(0.25, args.scale)
+    if args.model is not None:
+        config.model_path = str(args.model)
 
-    window = create_app_window(project_root=root, config_override=config)
+    window = create_app_window(
+        project_root=root,
+        config_override=config,
+        force_mock=args.mock,
+    )
     assets = window._retained_assets  # type: ignore[attr-defined]
     if not assets.app_icon.isNull():
         app.setWindowIcon(assets.app_icon)

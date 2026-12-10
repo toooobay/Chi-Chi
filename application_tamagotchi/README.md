@@ -42,24 +42,14 @@ python main.py
 ```
 *(You can also skip the startup splash animation anytime by passing `--no-splash`, or click/press `Space` during the splash to skip immediately.)*
 
-## Plugging In the Deep Learning SER Model
+## Real-Time ONNX Speech Emotion Model (`emotion_int8.onnx`)
 
-Subclass `EmotionPredictor` in `chichi/predictor.py` and pass your instance to `create_app_window(predictor=MySERPredictor())` in `main.py`:
+By default (`"use_onnx_model": true` in `config.json`), Chi-Chi loads `models/emotion_int8.onnx` and `models/emotion_meta.json` via `OnnxEmotionPredictor` in `chichi/predictor.py`:
 
-```python
-import numpy as np
-from chichi.predictor import EmotionPredictor
-
-class TorchEmotionPredictor(EmotionPredictor):
-    def __init__(self, weights_path: str) -> None:
-        super().__init__(sample_rate=16000, chunk_duration_seconds=1.0)
-        # Load PyTorch / ONNX / HuggingFace SER model here
-
-    def predict_from_audio(self, audio_chunk: np.ndarray, sample_rate: int) -> str:
-        # Run inference on 1D float32 mono audio_chunk and return one of:
-        # 'idle', 'calm', 'confident', 'excited', 'low_energy', 'nervous', 'tense'
-        return "calm"
-```
+* **Input:** Live 16 kHz mono `float32` microphone audio streamed in `0.5 s` hops into a pre-allocated `3.0 s` sliding ring buffer (microphones running at native `44.1`/`48 kHz` are resampled automatically).
+* **Minimal latency:** ONNX Runtime is pre-warmed on startup, silent chunks are gated in `< 0.1 ms`, queued chunks coalesce to the freshest window, and speech onset reacts immediately (`~0.06–0.13 s` ONNX int8 inference on CPU).
+* **Output:** Maps smoothed 6-class probabilities (`anger`, `disgust`, `fear`, `happy`, `neutral`, `sad`) and calibrated speaker loudness directly to Chi-Chi's states (`calm`, `confident`, `excited`, `low_energy`, `nervous`, `tense`, plus `idle` on silence).
+* Pass `--mock` (or set `"use_onnx_model": false`) to run with `MockEmotionPredictor` instead, or `--model path/to/model.onnx` to use a custom ONNX file.
 
 ## Running Automated Tests
 

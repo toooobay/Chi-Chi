@@ -1,0 +1,14 @@
+{
+  "labels": [
+    "anger",
+    "disgust",
+    "fear",
+    "happy",
+    "neutral",
+    "sad"
+  ],
+  "sample_rate": 16000,
+  "normalize_inside_model": false,
+  "encoder": "microsoft/wavlm-base-plus",
+  "window_s": 3.0
+}

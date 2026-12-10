@@ -30,9 +30,11 @@ from chichi.constants import (
     VALID_STATES,
 )
 from chichi.predictor import (
+    AudioCaptureThread,
     EmotionPredictor,
     MicrophoneAccessError,
     MockEmotionPredictor,
+    OnnxEmotionPredictor,
 )
 from chichi.splash import SplashScreenWindow
 from chichi.state_machine import PetStateMachine
@@ -455,3 +457,113 @@ def test_logo_icon_and_animated_splash_handoff(qapp: QApplication, tmp_path: Pat
     assert fallback_bundle.splash_animation.frame_count == 1
 
     window.request_clean_exit()
+
+
+@pytest.mark.skipif(
+    not (PROJECT_ROOT / "models" / "emotion_int8.onnx").exists(),
+    reason="emotion_int8.onnx not present in models/",
+)
+def test_onnx_emotion_predictor_realtime_input_output_and_latency() -> None:
+    predictor = OnnxEmotionPredictor(
+        model_path=PROJECT_ROOT / "models" / "emotion_int8.onnx",
+        meta_path=PROJECT_ROOT / "models" / "emotion_meta.json",
+        sample_rate=16000,
+        chunk_duration_seconds=0.5,
+        window_seconds=3.0,
+        min_speech_seconds=0.45,
+        speech_rms_threshold=0.015,
+    )
+
+    # 1. Silent chunk skips ONNX inference completely (<1 ms) and returns idle
+    silence = np.zeros(8000, dtype=np.float32)
+    assert predictor.predict_from_audio(silence, 16000) == STATE_IDLE
+    assert predictor.inference_count == 0
+
+    # 2. First 0.5 s speech chunk triggers immediate ONNX inference with valid mood output
+    t = np.linspace(0.0, 0.5, 8000, endpoint=False, dtype=np.float32)
+    speech_16k = (0.18 * np.sin(2.0 * np.pi * 210.0 * t) + 0.08 * np.sin(2.0 * np.pi * 420.0 * t)).astype(
+        np.float32
+    )
+    mood_1 = predictor.predict_from_audio(speech_16k, 16000)
+    assert mood_1 in DETECTED_EMOTIONS
+    assert predictor.inference_count == 1
+    assert predictor.last_probabilities is not None
+    assert set(predictor.last_probabilities.keys()) == {
+        "anger",
+        "disgust",
+        "fear",
+        "happy",
+        "neutral",
+        "sad",
+    }
+    assert pytest.approx(sum(predictor.last_probabilities.values()), abs=1e-2) == 1.0
+    # Real-time requirement: inference must complete faster than the 500 ms audio hop
+    assert predictor.last_latency_ms < 450.0
+
+    # 3. 48 kHz input chunk is automatically resampled to 16 kHz and processed cleanly
+    t48 = np.linspace(0.0, 0.5, 24000, endpoint=False, dtype=np.float32)
+    speech_48k = (0.20 * np.sin(2.0 * np.pi * 240.0 * t48)).astype(np.float32)
+    mood_2 = predictor.predict_from_audio(speech_48k, 48000)
+    assert mood_2 in DETECTED_EMOTIONS
+    assert predictor.inference_count == 2
+
+
+@pytest.mark.skipif(
+    not (PROJECT_ROOT / "models" / "emotion_int8.onnx").exists(),
+    reason="emotion_int8.onnx not present in models/",
+)
+def test_onnx_predictor_drives_tamagotchi_window_end_to_end(qapp: QApplication) -> None:
+    cfg = AppConfig(
+        silence_timeout_seconds=0.35,
+        transition_duration_ms=100,
+        use_onnx_model=True,
+        model_path="models/emotion_int8.onnx",
+        model_meta_path="models/emotion_meta.json",
+    )
+    window = create_app_window(PROJECT_ROOT, config_override=cfg)
+    window.show()
+
+    active_predictor = window._retained_predictor  # type: ignore[attr-defined]
+    sm: PetStateMachine = window._retained_state_machine  # type: ignore[attr-defined]
+    assert isinstance(active_predictor, OnnxEmotionPredictor)
+    assert sm.current_state == STATE_IDLE
+
+    class _DummyStream:
+        def start(self) -> None:
+            pass
+
+        def stop(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    # Drive real AudioCaptureThread -> OnnxEmotionPredictor -> Qt signal -> PetStateMachine -> UI
+    sm._is_listening = True
+    worker = AudioCaptureThread(
+        predictor=active_predictor,
+        on_emotion_detected=sm._on_worker_emotion,
+        sample_rate=16000,
+        chunk_duration_seconds=0.5,
+        existing_stream=_DummyStream(),
+    )
+    worker.start()
+    try:
+        t = np.linspace(0.0, 0.5, 8000, endpoint=False, dtype=np.float32)
+        speech = (0.22 * np.sin(2.0 * np.pi * 190.0 * t)).astype(np.float32)
+        worker.enqueue_audio_chunk(speech)
+
+        # Wait for background ONNX inference + Qt main-thread signal delivery
+        for _ in range(30):
+            QTest.qWait(25)
+            if sm.current_state != STATE_IDLE:
+                break
+
+        assert sm.current_state in DETECTED_EMOTIONS
+        # Wait past silence_timeout_seconds (350 ms) -> pet auto-reverts to idle
+        QTest.qWait(450)
+        assert sm.current_state == STATE_IDLE
+    finally:
+        worker.request_stop()
+        worker.wait(2000)
+        window.request_clean_exit()

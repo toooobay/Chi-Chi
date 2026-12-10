@@ -25,6 +25,17 @@ class AppConfig:
     chunk_duration_seconds: float = 0.5
     mock_auto_trigger_seconds: float = 6.5
     speech_rms_threshold: float = 0.015
+    # Real-time ONNX speech emotion model parameters
+    use_onnx_model: bool = True
+    model_path: str = "models/emotion_int8.onnx"
+    model_meta_path: str = "models/emotion_meta.json"
+    emotion_window_seconds: float = 3.0
+    min_speech_seconds: float = 0.45
+    ema_alpha: float = 0.35
+    mood_hold_seconds: float = 1.0
+    happy_excited_threshold: float = 0.6
+    loudness_calibration_seconds: float = 30.0
+    onnx_threads: int = 2
 
     @classmethod
     def load(cls, config_path: Path) -> "AppConfig":
@@ -64,4 +75,14 @@ class AppConfig:
             chunk_duration_seconds=_float("chunk_duration_seconds", 0.5, 0.1),
             mock_auto_trigger_seconds=_float("mock_auto_trigger_seconds", default_auto_trigger, 0.0),
             speech_rms_threshold=_float("speech_rms_threshold", 0.015, 0.001),
+            use_onnx_model=bool(raw.get("use_onnx_model", True)),
+            model_path=str(raw.get("model_path", "models/emotion_int8.onnx")),
+            model_meta_path=str(raw.get("model_meta_path", "models/emotion_meta.json")),
+            emotion_window_seconds=_float("emotion_window_seconds", 3.0, 1.0),
+            min_speech_seconds=_float("min_speech_seconds", 0.45, 0.1),
+            ema_alpha=min(1.0, _float("ema_alpha", 0.35, 0.05)),
+            mood_hold_seconds=_float("mood_hold_seconds", 1.0, 0.0),
+            happy_excited_threshold=min(1.0, _float("happy_excited_threshold", 0.6, 0.1)),
+            loudness_calibration_seconds=_float("loudness_calibration_seconds", 30.0, 1.0),
+            onnx_threads=_int("onnx_threads", 2, 1),
         )
