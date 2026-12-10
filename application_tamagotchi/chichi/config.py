@@ -36,6 +36,13 @@ class AppConfig:
     happy_excited_threshold: float = 0.6
     loudness_calibration_seconds: float = 30.0
     onnx_threads: int = 2
+    # Real-time Speech Transcription (faster-whisper) parameters
+    enable_transcription: bool = True
+    asr_model: str = "base"
+    asr_language: str = "en"
+    asr_compute_type: str = "int8"
+    asr_threads: int = 4
+    transcript_hold_seconds: float = 4.5
     # Selected microphone name (None = System Default)
     input_device: Optional[str] = None
     _config_path: Optional[Path] = field(default=None, repr=False, compare=False)
@@ -116,6 +123,12 @@ class AppConfig:
             happy_excited_threshold=min(1.0, _float("happy_excited_threshold", 0.6, 0.1)),
             loudness_calibration_seconds=_float("loudness_calibration_seconds", 30.0, 1.0),
             onnx_threads=_int("onnx_threads", 2, 1),
+            enable_transcription=bool(raw.get("enable_transcription", True)),
+            asr_model=str(raw.get("asr_model", "base")).strip() or "base",
+            asr_language=str(raw.get("asr_language", "en")).strip() or "en",
+            asr_compute_type=str(raw.get("asr_compute_type", "int8")).strip() or "int8",
+            asr_threads=_int("asr_threads", 4, 1),
+            transcript_hold_seconds=_float("transcript_hold_seconds", 4.5, 1.0),
             input_device=input_device,
             _config_path=config_path,
         )

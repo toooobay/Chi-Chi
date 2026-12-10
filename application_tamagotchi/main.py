@@ -18,6 +18,7 @@ from chichi.config import AppConfig
 from chichi.predictor import EmotionPredictor, MockEmotionPredictor, OnnxEmotionPredictor
 from chichi.splash import SplashScreenWindow
 from chichi.state_machine import PetStateMachine
+from chichi.transcriber import RealtimeTranscriber
 from chichi.window import TamagotchiWindow
 
 
@@ -119,13 +120,28 @@ def build_default_predictor(
     )
 
 
+def build_default_transcriber(config: AppConfig) -> Optional[RealtimeTranscriber]:
+    """Build background faster-whisper streaming transcriber when enabled in config."""
+    if not config.enable_transcription:
+        return None
+    return RealtimeTranscriber(
+        model_name=config.asr_model,
+        language=config.asr_language,
+        compute_type=config.asr_compute_type,
+        cpu_threads=config.asr_threads,
+        sample_rate=config.sample_rate,
+        speech_rms_threshold=config.speech_rms_threshold,
+    )
+
+
 def create_app_window(
     project_root: Optional[Path] = None,
     predictor: Optional[EmotionPredictor] = None,
     config_override: Optional[AppConfig] = None,
     force_mock: bool = False,
+    transcriber: Optional[RealtimeTranscriber] = None,
 ) -> TamagotchiWindow:
-    """Assemble configuration, assets, EmotionPredictor, state machine, and main window."""
+    """Assemble configuration, assets, EmotionPredictor, RealtimeTranscriber, and main window."""
     root = project_root or Path(__file__).resolve().parent
     config = config_override or AppConfig.load(root / "config.json")
 
@@ -138,7 +154,17 @@ def create_app_window(
     if predictor is None and config.input_device:
         active_predictor.set_input_device(config.input_device)
 
-    state_machine = PetStateMachine(config=config, predictor=active_predictor)
+    active_transcriber = (
+        transcriber
+        if transcriber is not None
+        else (build_default_transcriber(config) if predictor is None else None)
+    )
+
+    state_machine = PetStateMachine(
+        config=config,
+        predictor=active_predictor,
+        transcriber=active_transcriber,
+    )
     window = TamagotchiWindow(
         config=config,
         assets=assets,
@@ -147,6 +173,7 @@ def create_app_window(
     # Attach references so state_machine and asset bundle aren't garbage-collected independently
     window._retained_state_machine = state_machine  # type: ignore[attr-defined]
     window._retained_predictor = active_predictor  # type: ignore[attr-defined]
+    window._retained_transcriber = active_transcriber  # type: ignore[attr-defined]
     window._retained_assets = assets  # type: ignore[attr-defined]
     return window
 
@@ -216,6 +243,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         config_override=config,
         force_mock=args.mock,
     )
+    retained_transcriber = getattr(window, "_retained_transcriber", None)
+    if retained_transcriber is not None:
+        retained_transcriber.warmup_async()
     assets = window._retained_assets  # type: ignore[attr-defined]
     if not assets.app_icon.isNull():
         app.setWindowIcon(assets.app_icon)

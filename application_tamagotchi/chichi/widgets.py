@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import math
 import time
 from typing import List, Optional
@@ -42,7 +43,18 @@ from PyQt6.QtWidgets import (
 )
 
 from chichi.asset_loader import ButtonSprites, SpriteAnimation
-from chichi.constants import SETTINGS_PANEL_BASE_SIZE
+from chichi.constants import (
+    CHAT_BUBBLE_ANCHOR_POINT,
+    CHAT_BUBBLE_BASE_SIZE,
+    SETTINGS_PANEL_BASE_SIZE,
+    STATE_CALM,
+    STATE_CONFIDENT,
+    STATE_EXCITED,
+    STATE_IDLE,
+    STATE_LOW_ENERGY,
+    STATE_NERVOUS,
+    STATE_TENSE,
+)
 from chichi.predictor import MicrophoneOption
 
 
@@ -1144,4 +1156,294 @@ class MicSettingsPanel(QWidget):
         painter = QPainter(self)
         _prepare_crisp_painter(painter)
         painter.drawImage(self.rect(), self._board_image)
+        painter.end()
+
+
+_EMOTION_BADGE_META = {
+    STATE_IDLE: ("IDLE", "#DCE8FA"),
+    STATE_CALM: ("CALM", "#C9EFE2"),
+    STATE_CONFIDENT: ("CONFIDENT", "#FCE0A2"),
+    STATE_EXCITED: ("EXCITED", "#FFD0DC"),
+    STATE_LOW_ENERGY: ("LOW ENERGY", "#E0E4EA"),
+    STATE_NERVOUS: ("NERVOUS", "#CBE6FC"),
+    STATE_TENSE: ("TENSE", "#FAC6C6"),
+}
+
+
+class TranscriptBubble(QWidget):
+    """
+    Frameless pixel-art speech bubble (`assets/misc/chat_bubble.png`) positioned on the
+    top-right of Chi-Chi as if the Tamagotchi is speaking live transcribed words, with
+    the current detected emotion displayed in the bottom-right corner.
+    """
+
+    def __init__(
+        self,
+        bubble_image: QImage,
+        font_family: str = "Pixelify Sans",
+        hold_seconds: float = 4.5,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        flags = (
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.NoDropShadowWindowHint
+            | Qt.WindowType.WindowTransparentForInput
+        )
+        super().__init__(parent, flags)
+        self._bubble_image = bubble_image
+        self._font_family = font_family
+        self._tail_on_right = False
+        self._raw_confirmed: str = ""
+        self._raw_provisional: str = ""
+        self._current_emotion: str = STATE_IDLE
+        self._max_chars: int = 66
+
+        self.setWindowTitle("Chi-Chi Speech Bubble")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        self._layout = QVBoxLayout(self)
+        self._layout.setSpacing(3)
+
+        self.text_label = QLabel("", self)
+        self.text_label.setWordWrap(True)
+        self.text_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        self.text_label.setTextFormat(Qt.TextFormat.RichText)
+        self._layout.addWidget(self.text_label, 1)
+
+        self.emotion_label = QLabel("IDLE", self)
+        self.emotion_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._layout.addWidget(
+            self.emotion_label,
+            0,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
+        )
+
+        self._hold_timer = QTimer(self)
+        self._hold_timer.setSingleShot(True)
+        self._hold_timer.setInterval(max(1000, int(round(hold_seconds * 1000))))
+        self._hold_timer.timeout.connect(self._start_fade_out)
+
+        self._fade_anim = QVariantAnimation(self)
+        self._fade_anim.setDuration(180)
+        self._fade_anim.setEasingCurve(QEasingCurve.Type.OutQuad)
+        self._fade_anim.valueChanged.connect(self._on_opacity_changed)
+        self._fade_anim.finished.connect(self._on_fade_finished)
+        self._fading_out = False
+
+        self.apply_scale(1.0)
+        self.hide()
+
+    @property
+    def current_text(self) -> str:
+        if self._raw_confirmed and self._raw_provisional:
+            return f"{self._raw_confirmed} {self._raw_provisional}".strip()
+        return (self._raw_confirmed or self._raw_provisional).strip()
+
+    @property
+    def current_emotion(self) -> str:
+        return self._current_emotion
+
+    def set_emotion(self, state: str) -> None:
+        """Update the corner emotion badge inside the speech bubble."""
+        self._current_emotion = state
+        self._refresh_emotion_badge()
+
+    def _refresh_emotion_badge(self) -> None:
+        label, bg_hex = _EMOTION_BADGE_META.get(
+            self._current_emotion,
+            (self._current_emotion.replace("_", " ").upper(), "#EFE6D2"),
+        )
+        self.emotion_label.setText(label)
+        fam_css = self._font_family.replace('"', "")
+        self.emotion_label.setStyleSheet(
+            f"""
+            QLabel {{
+                background-color: {bg_hex};
+                color: #2E2225;
+                border: 1px solid #2E2225;
+                border-radius: 0px;
+                padding: 1px 5px;
+                font-family: "{fam_css}";
+                font-weight: bold;
+            }}
+            """
+        )
+
+    def apply_scale(self, window_scale: float) -> None:
+        eff = max(0.88, min(1.65, float(window_scale)))
+        w = int(round(CHAT_BUBBLE_BASE_SIZE[0] * eff))
+        h = int(round(CHAT_BUBBLE_BASE_SIZE[1] * eff))
+        self.setFixedSize(w, h)
+        self._update_bubble_margins()
+
+        font_px = max(12, int(round(13 * eff)))
+        font = QFont(self._font_family)
+        font.setPixelSize(font_px)
+        self.text_label.setFont(font)
+        fam_css = self._font_family.replace('"', "")
+        self.text_label.setStyleSheet(
+            f'color: #2E2225; background: transparent; font-family: "{fam_css}";'
+        )
+
+        badge_px = max(9, int(round(10 * eff)))
+        badge_font = QFont(self._font_family)
+        badge_font.setPixelSize(badge_px)
+        badge_font.setWeight(QFont.Weight.Bold)
+        self.emotion_label.setFont(badge_font)
+        self._refresh_emotion_badge()
+        self._render_label_html()
+
+    def _update_bubble_margins(self) -> None:
+        # Safe cream interior inside misc/chat_bubble.png (cream spans x=12%..97.5%, y=5%..90%)
+        w, h = self.width(), self.height()
+        tail_side_pad = max(28, int(round(w * 0.175)))
+        far_side_pad = max(14, int(round(w * 0.075)))
+        top_pad = max(10, int(round(h * 0.12)))
+        bot_pad = max(14, int(round(h * 0.15)))
+        if self._tail_on_right:
+            self._layout.setContentsMargins(far_side_pad, top_pad, tail_side_pad, bot_pad)
+        else:
+            self._layout.setContentsMargins(tail_side_pad, top_pad, far_side_pad, bot_pad)
+
+    def position_top_right(self, shell_global_rect: QRect, window_scale: float = 1.0) -> None:
+        """
+        Place chat_bubble.png on the top-right of the Tamagotchi with its left pointer tail
+        (at x=0, y=76%) aimed right at Chi-Chi's top-right rim, as if Chi-Chi is speaking.
+        """
+        w, h = self.width(), self.height()
+        screen = QGuiApplication.screenAt(shell_global_rect.center()) or QGuiApplication.primaryScreen()
+        avail = screen.availableGeometry() if screen is not None else QRect(-4000, -4000, 8000, 8000)
+
+        anchor_x = shell_global_rect.left() + int(round(CHAT_BUBBLE_ANCHOR_POINT[0] * window_scale))
+        anchor_y = shell_global_rect.top() + int(round(CHAT_BUBBLE_ANCHOR_POINT[1] * window_scale))
+
+        desired_x = anchor_x
+        target_x = max(avail.left() + 6, min(avail.right() - w - 6, desired_x))
+
+        # Only mirror tail to right edge if monitor right edge pushed bubble onto Chi-Chi's left side
+        tail_on_right = (target_x + (w // 2)) < shell_global_rect.center().x()
+        if tail_on_right != self._tail_on_right:
+            self._tail_on_right = tail_on_right
+            self._update_bubble_margins()
+            self.update()
+
+        # Align the pointer tail tip (at y ~= 76% of bubble height) with anchor_y
+        desired_y = anchor_y - int(round(h * 0.76))
+        target_y = max(avail.top() + 6, min(avail.bottom() - h - 6, desired_y))
+        self.move(QPoint(target_x, target_y))
+        if self.isVisible():
+            self.raise_()
+
+    def update_transcript(
+        self,
+        confirmed: str,
+        provisional: str,
+        is_final: bool,
+        shell_global_rect: QRect,
+        window_scale: float = 1.0,
+    ) -> None:
+        confirmed = confirmed.strip()
+        provisional = "" if is_final else provisional.strip()
+        if not confirmed and not provisional:
+            return
+
+        self._raw_confirmed = confirmed
+        self._raw_provisional = provisional
+        self._render_label_html()
+        self.position_top_right(shell_global_rect, window_scale)
+
+        self._fade_anim.stop()
+        self._fading_out = False
+        self.setWindowOpacity(1.0)
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self._hold_timer.start()
+
+    def clear_and_hide(self) -> None:
+        self._hold_timer.stop()
+        self._fade_anim.stop()
+        self._fading_out = False
+        self._raw_confirmed = ""
+        self._raw_provisional = ""
+        self.text_label.setText("")
+        self.hide()
+
+    def stop(self) -> None:
+        self.clear_and_hide()
+
+    def _trim_tail_words(self, confirmed: str, provisional: str) -> tuple[str, str]:
+        combined = f"{confirmed} {provisional}".strip()
+        if len(combined) <= self._max_chars:
+            return confirmed, provisional
+        # Keep the newest trailing words so live continuous speech always fits inside the bubble
+        words = combined.split()
+        kept: List[str] = []
+        total = 0
+        for w in reversed(words):
+            add = len(w) + (1 if kept else 0)
+            if total + add > self._max_chars - 2 and kept:
+                break
+            kept.append(w)
+            total += add
+        kept.reverse()
+        prov_words = provisional.split() if provisional else []
+        n_prov = min(len(prov_words), len(kept))
+        if n_prov > 0:
+            c_part = " ".join(kept[:-n_prov]).strip()
+            p_part = " ".join(kept[-n_prov:]).strip()
+        else:
+            c_part = " ".join(kept).strip()
+            p_part = ""
+        prefix = "... "
+        if c_part:
+            c_part = prefix + c_part
+        elif p_part:
+            p_part = prefix + p_part
+        return c_part, p_part
+
+    def _render_label_html(self) -> None:
+        c_text, p_text = self._trim_tail_words(self._raw_confirmed, self._raw_provisional)
+        if not c_text and not p_text:
+            self.text_label.setText("")
+            return
+        parts: List[str] = []
+        if c_text:
+            parts.append(f'<span style="color:#2E2225;">{html.escape(c_text)}</span>')
+        if p_text:
+            parts.append(f'<span style="color:#755E56;">{html.escape(p_text)}</span>')
+        self.text_label.setText(" ".join(parts))
+
+    def _start_fade_out(self) -> None:
+        if not self.isVisible():
+            return
+        self._fading_out = True
+        self._fade_anim.stop()
+        self._fade_anim.setStartValue(self.windowOpacity())
+        self._fade_anim.setEndValue(0.0)
+        self._fade_anim.start()
+
+    def _on_opacity_changed(self, value: object) -> None:
+        self.setWindowOpacity(float(value))
+
+    def _on_fade_finished(self) -> None:
+        if self._fading_out:
+            self.clear_and_hide()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        painter = QPainter(self)
+        _prepare_crisp_painter(painter)
+        img = self._bubble_image
+        if self._tail_on_right:
+            img = (
+                img.flipped(Qt.Orientation.Horizontal)
+                if hasattr(img, "flipped")
+                else img.mirrored(True, False)
+            )
+        painter.drawImage(self.rect(), img)
         painter.end()

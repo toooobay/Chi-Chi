@@ -59,6 +59,11 @@ RESIZE_BUTTON_RECT: Tuple[int, int, int, int] = (272, 302, 36, 36)
 # Base wooden-board settings panel dimensions (matches cropped wooden_board.png ~1.549:1 aspect)
 SETTINGS_PANEL_BASE_SIZE: Tuple[int, int] = (248, 160)
 
+# Base top-right speech transcription chat bubble dimensions (matches cropped misc/chat_bubble.png ~2.037:1 aspect)
+CHAT_BUBBLE_BASE_SIZE: Tuple[int, int] = (244, 120)
+# Anchor point on Tamagotchi's top-right rim where chat_bubble's left pointer tail aims
+CHAT_BUBBLE_ANCHOR_POINT: Tuple[int, int] = (252, 132)
+
 # Interactive circular hit-test radii in base coordinates (generous around 9x9/13x13 art circles)
 MIC_BUTTON_HIT_RADIUS: float = 19.5
 CLOSE_BUTTON_HIT_RADIUS: float = 18.0

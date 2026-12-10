@@ -326,6 +326,7 @@ class EmotionPredictor(ABC):
         self.chunk_duration_seconds = chunk_duration_seconds
         self.allow_synthetic_fallback = allow_synthetic_fallback
         self.input_device: Optional[str | int] = input_device
+        self._audio_tap: Optional[Callable[[np.ndarray, int], None]] = None
         self._worker: Optional[AudioCaptureThread] = None
         self._listening = False
         self._lock = threading.Lock()
@@ -333,6 +334,10 @@ class EmotionPredictor(ABC):
     def set_input_device(self, input_device: Optional[str | int]) -> None:
         """Set preferred microphone device (name, index, or None for System Default)."""
         self.input_device = input_device
+
+    def set_audio_tap(self, tap: Optional[Callable[[np.ndarray, int], None]]) -> None:
+        """Register an optional non-blocking listener receiving every 16 kHz mono chunk (e.g. ASR)."""
+        self._audio_tap = tap
 
     @property
     def is_listening(self) -> bool:
@@ -376,6 +381,12 @@ class EmotionPredictor(ABC):
                         if stream_rate != self.sample_rate:
                             mono = _resample_linear(mono, stream_rate, self.sample_rate)
                         worker.enqueue_audio_chunk(mono)
+                        tap = self._audio_tap
+                        if tap is not None:
+                            try:
+                                tap(mono, self.sample_rate)
+                            except Exception:
+                                pass
 
                 try:
                     stream = sd.InputStream(

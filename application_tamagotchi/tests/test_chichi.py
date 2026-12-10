@@ -39,6 +39,7 @@ from chichi.predictor import (
 )
 from chichi.splash import SplashScreenWindow
 from chichi.state_machine import PetStateMachine
+from chichi.transcriber import RealtimeTranscriber
 from chichi.window import TamagotchiWindow
 from main import create_app_window
 
@@ -668,5 +669,84 @@ def test_setting_button_above_resize_opens_pixelify_mic_panel_and_switches_devic
         Qt.MouseButton.NoButton,
     )
     assert window.settings_panel.isVisible() is False
+
+    window.request_clean_exit()
+
+
+def test_realtime_transcriber_drives_top_right_chat_bubble(qapp: QApplication) -> None:
+    calls = {"n": 0}
+
+    def _fake_decode(audio: np.ndarray, is_final: bool) -> list[str]:
+        calls["n"] += 1
+        if is_final:
+            return ["Hello", "everyone", "today!"]
+        if calls["n"] == 1:
+            return ["Hello", "every"]
+        return ["Hello", "everyone", "today"]
+
+    transcriber = RealtimeTranscriber(
+        sample_rate=16000,
+        speech_rms_threshold=0.02,
+        silence_end_seconds=0.45,
+        decode_fn=_fake_decode,
+    )
+    predictor = ControlledPredictor()
+    cfg = AppConfig(
+        show_splash=False,
+        transcript_hold_seconds=1.0,
+        speech_rms_threshold=0.02,
+    )
+    window = create_app_window(
+        PROJECT_ROOT,
+        predictor=predictor,
+        config_override=cfg,
+        transcriber=transcriber,
+    )
+    window.move(40, 100)
+    window.show()
+
+    sm: PetStateMachine = window._retained_state_machine  # type: ignore[attr-defined]
+    assert window.transcript_bubble.isVisible() is False
+
+    sm.start_listening()
+    assert sm.is_listening is True
+
+    # Push two 0.5 s speech chunks -> streaming partial transcripts appear in top-right chat bubble
+    speech_chunk = np.full(8000, 0.12, dtype=np.float32)
+    transcriber.push_audio(speech_chunk, 16000)
+    for _ in range(25):
+        QTest.qWait(20)
+        if window.transcript_bubble.isVisible():
+            break
+
+    assert window.transcript_bubble.isVisible() is True
+    assert "Hello" in window.transcript_bubble.current_text
+    # Positioned on top-right of the Tamagotchi window
+    assert window.transcript_bubble.x() > window.x() + (window.width() // 2)
+    assert window.transcript_bubble.y() < window.y() + (window.height() // 3)
+    assert window.transcript_bubble.text_label.font().family() == "Pixelify Sans"
+
+    # Corner emotion badge updates live when Chi-Chi's detected emotion changes
+    assert window.transcript_bubble.emotion_label.text() == "IDLE"
+    predictor.emit_emotion(STATE_EXCITED)
+    QTest.qWait(30)
+    assert window.transcript_bubble.current_emotion == STATE_EXCITED
+    assert window.transcript_bubble.emotion_label.text() == "EXCITED"
+    assert window.transcript_bubble.emotion_label.font().family() == "Pixelify Sans"
+
+    # Second speech chunk + 0.5 s silence chunk -> LocalAgreement confirms + finalizes utterance
+    transcriber.push_audio(speech_chunk, 16000)
+    QTest.qWait(80)
+    silence_chunk = np.zeros(8000, dtype=np.float32)
+    transcriber.push_audio(silence_chunk, 16000)
+    for _ in range(25):
+        QTest.qWait(20)
+        if window.transcript_bubble.current_text == "Hello everyone today!":
+            break
+    assert window.transcript_bubble.current_text == "Hello everyone today!"
+
+    # Stopping listening immediately clears and hides the speech bubble
+    sm.stop_listening()
+    assert window.transcript_bubble.isVisible() is False
 
     window.request_clean_exit()

@@ -39,6 +39,7 @@ from chichi.widgets import (
     HoverResizeButton,
     MicSettingsPanel,
     TactilePixelButton,
+    TranscriptBubble,
 )
 
 logger = logging.getLogger(__name__)
@@ -179,6 +180,14 @@ class TamagotchiWindow(QWidget):
             parent=self,
         )
 
+        # Top-right Speech Transcription Chat Bubble (assets/misc/chat_bubble.png, Pixelify Sans)
+        self.transcript_bubble = TranscriptBubble(
+            bubble_image=self._assets.chat_bubble_image,
+            font_family=self._assets.pixel_font_family,
+            hold_seconds=self._config.transcript_hold_seconds,
+            parent=self,
+        )
+
         # Track hover seamlessly across child interactive buttons as well
         for child_btn in (
             self.mic_button,
@@ -211,6 +220,9 @@ class TamagotchiWindow(QWidget):
         if self.settings_panel.isVisible():
             self.settings_panel.apply_scale(scale)
             self._reposition_settings_panel()
+        self.transcript_bubble.apply_scale(scale)
+        if self.transcript_bubble.isVisible():
+            self._reposition_transcript_bubble()
         self.update()
 
     def set_window_scale(self, new_scale: float, keep_center: bool = False) -> None:
@@ -255,6 +267,7 @@ class TamagotchiWindow(QWidget):
         self._state_machine.state_changed.connect(self._on_state_changed)
         self._state_machine.listening_changed.connect(self._on_listening_changed)
         self._state_machine.microphone_error.connect(self._on_microphone_error)
+        self._state_machine.transcript_updated.connect(self._on_transcript_updated)
 
     def show_with_fade_in(self, duration_ms: int = 200) -> None:
         """Reveal the Tamagotchi window smoothly (used after the startup splash completes)."""
@@ -301,6 +314,13 @@ class TamagotchiWindow(QWidget):
         if self.settings_panel.isVisible():
             self.settings_panel.position_beside_buttons(
                 self._side_buttons_global_rect(),
+                window_scale=self._current_scale,
+            )
+
+    def _reposition_transcript_bubble(self) -> None:
+        if self.transcript_bubble.isVisible():
+            self.transcript_bubble.position_top_right(
+                self.frameGeometry(),
                 window_scale=self._current_scale,
             )
 
@@ -354,9 +374,25 @@ class TamagotchiWindow(QWidget):
         if ind_pix is not None:
             self.indicator_layer.set_pixmap(ind_pix, crossfade=True)
 
+        self.transcript_bubble.set_emotion(new_state)
+
     def _on_listening_changed(self, is_listening: bool) -> None:
         self.mic_button.set_sprites(
             self._assets.mic_on_button if is_listening else self._assets.mic_off_button
+        )
+        if not is_listening:
+            self.transcript_bubble.clear_and_hide()
+
+    def _on_transcript_updated(self, confirmed: str, provisional: str, is_final: bool) -> None:
+        if not self._state_machine.is_listening:
+            return
+        self.transcript_bubble.set_emotion(self._state_machine.current_state)
+        self.transcript_bubble.update_transcript(
+            confirmed=confirmed,
+            provisional=provisional,
+            is_final=is_final,
+            shell_global_rect=self.frameGeometry(),
+            window_scale=self._current_scale,
         )
 
     def _on_microphone_error(self, message: str) -> None:
@@ -476,6 +512,7 @@ class TamagotchiWindow(QWidget):
 
     def moveEvent(self, event: QMoveEvent) -> None:
         self._reposition_settings_panel()
+        self._reposition_transcript_bubble()
         super().moveEvent(event)
 
     def request_clean_exit(self) -> None:
@@ -487,6 +524,8 @@ class TamagotchiWindow(QWidget):
         self._hover_hide_timer.stop()
         self._entrance_anim.stop()
         self.settings_panel.close()
+        self.transcript_bubble.stop()
+        self.transcript_bubble.close()
         self._state_machine.shutdown()
         self.shell_layer.stop()
         self.pet_layer.stop()
@@ -504,6 +543,8 @@ class TamagotchiWindow(QWidget):
             self._hover_hide_timer.stop()
             self._entrance_anim.stop()
             self.settings_panel.close()
+            self.transcript_bubble.stop()
+            self.transcript_bubble.close()
             self._state_machine.shutdown()
             self.shell_layer.stop()
             self.pet_layer.stop()

@@ -23,6 +23,7 @@ from PyQt6.QtGui import (
 
 from chichi.constants import (
     BASE_WINDOW_SIZE,
+    CHAT_BUBBLE_BASE_SIZE,
     CLOSE_BUTTON_RECT,
     INDICATOR_RECT,
     MIC_BUTTON_RECT,
@@ -87,6 +88,7 @@ class AssetBundle:
     setting_button: ButtonSprites
     resize_button: ButtonSprites
     wooden_board_image: QImage
+    chat_bubble_image: QImage
     pixel_font_family: str
     app_icon: QIcon
     logo_pixmap: Optional[QPixmap]
@@ -481,6 +483,30 @@ def _create_wooden_board_placeholder(target_w: int, target_h: int) -> QImage:
     return img
 
 
+def _create_chat_bubble_placeholder(target_w: int, target_h: int) -> QImage:
+    """Pixel-art cream speech bubble placeholder matching assets/misc/chat_bubble.png."""
+    img = QImage(target_w, target_h, QImage.Format.Format_ARGB32)
+    img.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(img)
+    _configure_pixel_painter(painter)
+
+    body_h = int(round(target_h * 0.82))
+    border = QColor(46, 34, 37, 255)
+    cream = QColor(253, 244, 220, 255)
+    shade = QColor(232, 217, 184, 255)
+
+    painter.fillRect(QRect(4, 0, target_w - 8, body_h), border)
+    painter.fillRect(QRect(0, 4, target_w, body_h - 8), border)
+    painter.fillRect(QRect(4, 4, target_w - 8, body_h - 8), cream)
+    painter.fillRect(QRect(4, body_h - 8, target_w - 8, 4), shade)
+
+    tail_x = int(round(target_w * 0.14))
+    painter.fillRect(QRect(tail_x - 2, body_h - 4, 18, target_h - body_h + 2), border)
+    painter.fillRect(QRect(tail_x + 2, body_h - 6, 10, target_h - body_h - 2), cream)
+    painter.end()
+    return img
+
+
 def _find_opaque_bbox_fast(image: QImage, probe_max: int = 160) -> Optional[QRect]:
     """Locate the tight opaque bounding box of a high-res RGBA sprite in <2 ms via coarse probe."""
     if image.isNull():
@@ -811,6 +837,29 @@ class AssetLoader:
                 SETTINGS_PANEL_BASE_SIZE[0],
                 SETTINGS_PANEL_BASE_SIZE[1],
             )
+
+        # 4c. Speech-bubble live transcription background (assets/misc/chat_bubble.png)
+        bubble_candidates = (
+            self.assets_dir / "misc" / "chat_bubble.png",
+            self.assets_dir / "chat_bubble" / "chat_bubble.png",
+            self.assets_dir / "chat_bubble.png",
+        )
+        bubble_path = next((p for p in bubble_candidates if p.exists()), bubble_candidates[0])
+        bubble_raw = QImage(str(bubble_path)) if bubble_path.exists() else QImage()
+        if not bubble_raw.isNull():
+            bubble_rgba = bubble_raw.convertToFormat(QImage.Format.Format_ARGB32)
+            b_bbox = _find_opaque_bbox_fast(bubble_rgba, probe_max=200)
+            cropped_bubble = bubble_rgba.copy(b_bbox) if b_bbox is not None else bubble_rgba
+            chat_bubble_image = _scale_image_crisp(
+                cropped_bubble,
+                CHAT_BUBBLE_BASE_SIZE[0] * 2,
+                CHAT_BUBBLE_BASE_SIZE[1] * 2,
+            )
+        else:
+            chat_bubble_image = _create_chat_bubble_placeholder(
+                CHAT_BUBBLE_BASE_SIZE[0],
+                CHAT_BUBBLE_BASE_SIZE[1],
+            )
         pixel_font_family = _load_pixel_font_family(self.assets_dir)
 
         # 5. Application Logo (assets/splash/logo.png) and Animated Splash (assets/splash/splash.gif)
@@ -855,6 +904,7 @@ class AssetLoader:
             setting_button=setting_button,
             resize_button=resize_button,
             wooden_board_image=wooden_board_image,
+            chat_bubble_image=chat_bubble_image,
             pixel_font_family=pixel_font_family,
             app_icon=app_icon,
             logo_pixmap=logo_pixmap,

@@ -10,6 +10,7 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from chichi.config import AppConfig
 from chichi.constants import STATE_IDLE, VALID_STATES
 from chichi.predictor import EmotionPredictor, MicrophoneAccessError
+from chichi.transcriber import RealtimeTranscriber, TranscriptUpdate
 
 logger = logging.getLogger(__name__)
 
@@ -28,19 +29,26 @@ class PetStateMachine(QObject):
     listening_changed = pyqtSignal(bool)
     microphone_error = pyqtSignal(str)
     microphone_changed = pyqtSignal(object)
+    transcript_updated = pyqtSignal(str, str, bool)
     _worker_emotion_signal = pyqtSignal(str)
+    _worker_transcript_signal = pyqtSignal(str, str, bool)
 
     def __init__(
         self,
         config: AppConfig,
         predictor: EmotionPredictor,
+        transcriber: Optional[RealtimeTranscriber] = None,
         parent: Optional[QObject] = None,
     ) -> None:
         super().__init__(parent)
         self._config = config
         self._predictor = predictor
+        self._transcriber = transcriber
         self._current_state: str = STATE_IDLE
         self._is_listening: bool = False
+
+        if self._transcriber is not None:
+            self._predictor.set_audio_tap(self._transcriber.push_audio)
 
         # Single reusable QTimer for Silence Revert (Auto-Idle)
         self._silence_timer = QTimer(self)
@@ -48,8 +56,9 @@ class PetStateMachine(QObject):
         self._silence_timer.setInterval(max(100, int(round(config.silence_timeout_seconds * 1000))))
         self._silence_timer.timeout.connect(self._on_silence_timeout)
 
-        # Bridge background thread callback -> main Qt event loop
+        # Bridge background thread callbacks -> main Qt event loop
         self._worker_emotion_signal.connect(self._handle_detected_emotion)
+        self._worker_transcript_signal.connect(self._handle_worker_transcript)
 
     @property
     def current_state(self) -> str:
@@ -90,6 +99,8 @@ class PetStateMachine(QObject):
             self.microphone_error.emit(str(exc))
             return False
 
+        if self._transcriber is not None:
+            self._transcriber.start(self._on_worker_transcript)
         self._is_listening = True
         self.listening_changed.emit(True)
         # Ensure pet starts in idle (listening) when activated
@@ -102,6 +113,8 @@ class PetStateMachine(QObject):
         was_listening = self._is_listening
         self._is_listening = False
         self._predictor.stop_listening()
+        if self._transcriber is not None:
+            self._transcriber.stop()
 
         if was_listening:
             self.listening_changed.emit(False)
@@ -138,6 +151,8 @@ class PetStateMachine(QObject):
 
         if self._is_listening:
             self._predictor.stop_listening()
+            if self._transcriber is not None:
+                self._transcriber.reset()
             try:
                 self._predictor.start_listening(self._on_worker_emotion)
             except Exception as exc:
@@ -155,11 +170,22 @@ class PetStateMachine(QObject):
         self._silence_timer.stop()
         if self._is_listening or self._predictor.is_listening:
             self._predictor.stop_listening()
+        if self._transcriber is not None:
+            self._transcriber.stop()
         self._is_listening = False
 
     def _on_worker_emotion(self, emotion: str) -> None:
         """Invoked on the background AudioCaptureThread; marshals via Qt signal."""
         self._worker_emotion_signal.emit(emotion)
+
+    def _on_worker_transcript(self, update: TranscriptUpdate) -> None:
+        """Invoked on the background RealtimeTranscriber thread; marshals via Qt signal."""
+        self._worker_transcript_signal.emit(update.confirmed, update.provisional, update.is_final)
+
+    def _handle_worker_transcript(self, confirmed: str, provisional: str, is_final: bool) -> None:
+        if not self._is_listening:
+            return
+        self.transcript_updated.emit(confirmed, provisional, is_final)
 
     def _handle_detected_emotion(self, emotion: str) -> None:
         """Main-thread slot handling emotions emitted while voice input is ON."""
